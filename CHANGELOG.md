@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.1a1) (2026-12-20)
+
+[Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.0a2...0.1.1a1)
+
+**Merged pull requests:**
+
+- fix\(deps\): floor datasets at 4 in the hf extra [\#2](https://github.com/LeMetadatarr/pysubstance/pull/2) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.0a2](https://github.com/LeMetadatarr/pysubstance/tree/0.1.0a2) (2026-08-14)
 
 [Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/33080dd92841d7a9044dcac22da5ae500074a7c3...0.1.0a2)
