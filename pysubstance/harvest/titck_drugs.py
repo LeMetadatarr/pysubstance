@@ -24,12 +24,16 @@ from typing import Any, List
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 
+from pysubstance.harvest._checks import need_columns, need_rows, need_zip
+
 LISTING_URL = "https://www.titck.gov.tr/dinamikmodul/43"
 
 
 def _parse_workbook(ws) -> List[dict]:
     """Parse rows from the TITCK XLSX worksheet (header row 3, data from row 4)."""
     rows_out = []
+    header = next(ws.iter_rows(min_row=3, max_row=3, values_only=True), ())
+    need_columns("titck_drugs", header, ["İlaç Adı", "Barkod", "ATC Kodu", "Durumu"])
     for row in ws.iter_rows(min_row=4, values_only=True):
         if not any(row):
             continue
@@ -95,11 +99,12 @@ class TitckDrugsSource(_HttpMixin, Source):
         r2 = self.session().get(href, timeout=120, verify=False)
         r2.raise_for_status()
 
-        wb = openpyxl.load_workbook(io.BytesIO(r2.content), read_only=True, data_only=True)
+        wb = openpyxl.load_workbook(io.BytesIO(need_zip(self.name, r2.content)), read_only=True, data_only=True)
         ws = wb.active
         rows = _parse_workbook(ws)
         wb.close()
 
+        need_rows(self.name, rows)
         return rows, None
 
 

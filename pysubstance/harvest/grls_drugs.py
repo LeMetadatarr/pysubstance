@@ -8,15 +8,8 @@ Schema per row:
   reg_number, trade_name, inn_mnn, manufacturer, country,
   form, dosage, query_letter, language, source
 
-Deviation from the original: on a failed viewstate/search request for one
-letter, the original logged a warning, saved a checkpoint that still pointed
-at the *failed* letter (so a restart would retry it), and then continued its
-in-process loop to the next letter. The engine's cursor model has one
-cursor value per step, so a failure here is treated as "no rows for this
-letter" and the cursor still advances to the next letter — matching the
-original's within-run continuation, but not its restart-retries-failed-
-letter behaviour. Row schema/content for successfully-fetched letters is
-unchanged.
+A failed request, a page without the search form, or a first letter without a
+drug stops the run; the next run starts at that letter.
 
 Run it::
 
@@ -28,6 +21,8 @@ from typing import Any, Dict, List
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 
+from pysubstance.harvest._checks import need_rows
+
 _SEARCH_URL = "https://grls.rosminzdrav.ru/GRLS.aspx"
 _CYRILLIC = list("абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
 _LATIN = list("abcdefghijklmnopqrstuvwxyz")
@@ -36,18 +31,24 @@ _QUERIES = _CYRILLIC + _LATIN
 
 def _get_viewstate(session, url: str):
     """Fetch the GRLS search page and extract ASP.NET hidden form fields."""
-    from bs4 import BeautifulSoup
-
     r = session.get(url, timeout=60, verify=False)
     r.raise_for_status()
-    soup = BeautifulSoup(r.text, "html.parser")
+    return _form_fields(r.text), r.text
+
+
+def _form_fields(html: str) -> Dict[str, str]:
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
     fields = {}
     for name in ("__VIEWSTATE", "__VIEWSTATEGENERATOR",
                   "__VIEWSTATEENCRYPTED", "__EVENTVALIDATION"):
         tag = soup.find("input", {"name": name})
         if tag:
             fields[name] = tag.get("value", "")
-    return fields, r.text
+    if "__VIEWSTATE" not in fields:
+        raise ValueError("[grls_drugs] the page is not the GRLS search form")
+    return fields
 
 
 def _parse_results(html: str) -> List[Dict[str, Any]]:
@@ -148,10 +149,7 @@ class GrlsDrugsSource(_HttpMixin, Source):
         next_cursor = idx + 1
 
         self.throttle.wait()
-        try:
-            fields, _ = _get_viewstate(self.session(), _SEARCH_URL)
-        except Exception:
-            return [], next_cursor
+        fields, _ = _get_viewstate(self.session(), _SEARCH_URL)
 
         payload = {
             **fields,
@@ -159,13 +157,13 @@ class GrlsDrugsSource(_HttpMixin, Source):
             "ctl00$plate$btnSearch": "Найти",
         }
         self.throttle.wait()
-        try:
-            r = self.session().post(_SEARCH_URL, data=payload, timeout=60, verify=False)
-            r.raise_for_status()
-        except Exception:
-            return [], next_cursor
+        r = self.session().post(_SEARCH_URL, data=payload, timeout=60, verify=False)
+        r.raise_for_status()
+        _form_fields(r.text)
 
         rows = _parse_results(r.text)
+        if idx == 0:  # a few letters are in no name, but "а" is in thousands
+            need_rows(self.name, rows, f"drugs for {letter!r}")
         for row in rows:
             row["query_letter"] = letter
 

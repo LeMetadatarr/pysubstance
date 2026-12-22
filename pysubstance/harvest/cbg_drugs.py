@@ -29,6 +29,8 @@ import requests
 
 from harvestkit.engine import Page, Source, register, run_cli
 
+from pysubstance.harvest._checks import need_columns, need_rows
+
 CSV_URL = "https://www.geneesmiddeleninformatiebank.nl/metadata.csv"
 
 
@@ -65,6 +67,7 @@ class CbgDrugsSource(Source):
 
         reader = csv.DictReader(io.StringIO(text), delimiter="|")
         rows: List[dict] = []
+        need_columns(self.name, reader.fieldnames, ["REGISTRATIENUMMER", "PRODUCTNAAM", "ATC", "WERKZAMESTOFFEN"])
         for item in reader:
             clean = {k.strip().lstrip("﻿"): (v or "").strip() for k, v in item.items() if k}
             productnaam = clean.get("PRODUCTNAAM", "")
@@ -82,6 +85,7 @@ class CbgDrugsSource(Source):
                 "language": "nl",
             })
 
+        need_rows(self.name, rows)
         return rows, None
 
 

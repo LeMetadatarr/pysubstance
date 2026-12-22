@@ -37,6 +37,8 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 
+from pysubstance.harvest._checks import need_rows
+
 BASE = "https://www.whocc.no/atc_ddd_index/"
 
 
@@ -133,6 +135,9 @@ class WhoAtcSource(_HttpMixin, Source):
         params = {"code": code} if code else {}
         r = self.session().get(BASE, params=params, timeout=30)
         r.raise_for_status()
+        # Each page links to itself. A group can have no child, as V20A has none.
+        if code and f"code={code}" not in r.text:
+            raise ValueError(f"[{self.name}] the answer is not the page of {code}")
         return r.text
 
     def _walk_atc(self) -> Iterator[List[dict]]:
@@ -149,9 +154,11 @@ class WhoAtcSource(_HttpMixin, Source):
                 if name and "Guidelines" not in name and code not in {c for c, _ in root_links}:
                     root_links.append((code, name))
 
+        need_rows(self.name, root_links, "ATC groups")
         for l1_code, l1_name in root_links:
             html1 = self._get_html(l1_code)
             level2_links = _parse_child_links(html1, l1_code)
+            need_rows(self.name, level2_links, f"groups below {l1_code}")
 
             for l2_code, l2_name in level2_links:
                 html2 = self._get_html(l2_code)
@@ -172,6 +179,8 @@ class WhoAtcSource(_HttpMixin, Source):
                         rows = _parse_substance_table(html4, hierarchy)
                         if rows:
                             yield rows
+                        elif _parse_child_links(html4, l4_code):
+                            raise ValueError(f"[{self.name}] no DDD table for {l4_code}")
 
     def fetch(self, cursor: int) -> Page:
         all_rows: List[dict] = []

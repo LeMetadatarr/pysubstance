@@ -104,6 +104,8 @@ class FassDrugsSource(_HttpMixin, Source):
         r.raise_for_status()
 
         soup = BeautifulSoup(r.text, "html.parser")
+        if not soup.select_one('li a[href*="/product/"]'):
+            raise ValueError(f"[{self.name}] no products on {url}")
         rows = _parse_letter_page(soup, self._seen)
 
         return rows, idx + 1

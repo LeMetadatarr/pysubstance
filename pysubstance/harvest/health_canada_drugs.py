@@ -26,12 +26,17 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import zipfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List
 
 from harvestkit.engine import Source, register, run_cli
+
+from pysubstance.harvest._checks import need_rows
+
+LOG = logging.getLogger(__name__)
 
 # Official bulk extract URLs — try in order
 _ZIP_URLS = [
@@ -68,6 +73,7 @@ def _try_download(url: str, zip_path: Path) -> bool:
         s.headers.update(_HEADERS)
         with s.get(url, timeout=300, stream=True) as r:
             if r.status_code != 200:
+                LOG.warning("[health_canada] %s answered %d", url, r.status_code)
                 return False
             ct = r.headers.get("content-type", "")
             if "html" in ct.lower():
@@ -83,7 +89,8 @@ def _try_download(url: str, zip_path: Path) -> bool:
                 return False
             tmp.rename(zip_path)
             return True
-    except Exception:
+    except Exception as exc:
+        LOG.warning("[health_canada] %s failed: %s", url, exc)
         return False
 
 
@@ -103,7 +110,7 @@ def _download_zip(output_dir: Path) -> Path:
             "http://web.archive.org/cdx/search/cdx",
             params={
                 "url": "www.canada.ca/content/dam/hc-sc/documents/services/drug-product-database/allfiles.zip",
-                "output": "json", "limit": 1, "fl": "timestamp,original",
+                "output": "json", "limit": -1, "fl": "timestamp,original",
                 "filter": "statuscode:200", "from": "20230101",
             },
             timeout=20,
@@ -112,9 +119,11 @@ def _download_zip(output_dir: Path) -> Path:
             ts, orig = cdx[1]
             wb_url = f"https://web.archive.org/web/{ts}if_/{orig}"
             if _try_download(wb_url, zip_path):
+                LOG.warning("[health_canada] the official site failed; the data is the "
+                            "Wayback Machine copy of %s", ts)
                 return zip_path
-    except Exception:
-        pass
+    except Exception as exc:
+        LOG.warning("[health_canada] the Wayback Machine failed: %s", exc)
 
     raise RuntimeError(
         "Cannot reach Health Canada DPD. The site may be geo-blocking this IP. "
@@ -162,6 +171,8 @@ class HealthCanadaDrugsSource(Source):
             drug_rows = _read_tsv(zf, "drug.txt") or _read_tsv(zf, "bdrug.txt")
             ing_rows = _read_tsv(zf, "ingred.txt") or _read_tsv(zf, "bingred.txt")
             status_rows = _read_tsv(zf, "status.txt") or _read_tsv(zf, "bstatus.txt")
+        for table, table_rows in (("drug", drug_rows), ("ingred", ing_rows), ("status", status_rows)):
+            need_rows(self.name, table_rows, f"{table} table")
 
         # Build drug_code -> [ingredients] index
         ing_index: Dict[str, List[dict]] = defaultdict(list)
@@ -179,14 +190,19 @@ class HealthCanadaDrugsSource(Source):
                     "dosage_form": rec.get("dosage_unit", "").strip(),
                 })
 
-        # Build drug_code -> latest status
+        # Build drug_code -> current status
         status_index: Dict[str, str] = {}
+        current: set = set()
         for row in status_rows:
             if len(row) < 3:
                 continue
             dc = row[0].strip()
             st = row[2].strip() if len(row) > 2 else ""
-            status_index[dc] = st  # last seen = latest (file is sorted by history_date)
+            if row[1].strip().upper() == "Y":
+                current.add(dc)
+            elif dc in current:
+                continue  # a former status never replaces the current one
+            status_index[dc] = st
 
         rows: List[dict] = []
         seen_ids: set = set()

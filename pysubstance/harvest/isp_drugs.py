@@ -27,6 +27,8 @@ import requests
 
 from harvestkit.engine import Page, Source, register, run_cli
 
+from pysubstance.harvest._checks import need_columns, need_rows
+
 CSV_URL = (
     "https://datos.gob.cl/uploads/recursos/"
     "Productos_farmaceuticos_vigentes_venta_directa.csv"
@@ -64,6 +66,7 @@ class IspDrugsSource(Source):
 
         reader = csv.DictReader(io.StringIO(text), delimiter=";")
         rows: List[dict] = []
+        need_columns(self.name, reader.fieldnames, ["Nombre Producto", "Razon Social Titular", "Condicion Venta"])
         for item in reader:
             clean = {k.strip().lstrip("﻿"): v.strip() for k, v in item.items() if k}
             rows.append({
@@ -74,6 +77,7 @@ class IspDrugsSource(Source):
                 "language": "es-CL",
             })
 
+        need_rows(self.name, rows)
         return rows, None
 
 

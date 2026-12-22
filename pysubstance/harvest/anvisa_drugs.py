@@ -30,6 +30,8 @@ import requests
 
 from harvestkit.engine import Page, Source, register, run_cli
 
+from pysubstance.harvest._checks import need_columns, need_rows
+
 CSV_URL = "https://dados.anvisa.gov.br/dados/DADOS_ABERTOS_MEDICAMENTOS.csv"
 
 
@@ -66,6 +68,7 @@ class AnvisaDrugsSource(Source):
 
         reader = csv.DictReader(io.StringIO(text), delimiter=";")
         rows: List[dict] = []
+        need_columns(self.name, reader.fieldnames, ["NOME_PRODUTO", "NUMERO_REGISTRO_PRODUTO", "SITUACAO_REGISTRO", "PRINCIPIO_ATIVO"])
         for item in reader:
             clean = {k.strip().lstrip("﻿"): v.strip().strip('"') for k, v in item.items() if k}
             rows.append({
@@ -82,6 +85,7 @@ class AnvisaDrugsSource(Source):
                 "principio_ativo": clean.get("PRINCIPIO_ATIVO", ""),
             })
 
+        need_rows(self.name, rows)
         return rows, None
 
 

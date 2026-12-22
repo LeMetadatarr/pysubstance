@@ -29,9 +29,13 @@ from typing import List
 
 from harvestkit.engine import Page, Source, register, run_cli
 
+from pysubstance.harvest._checks import need_rows, need_zip
+
 XLSX_URL = "https://schedule.pharmac.govt.nz/latest/CPSReporting.xlsx"
 SHEET_NAME = "Community Medicines"
 DATA_START = 3  # 0-indexed first data row
+COLUMNS = ["Chemical", "Presentation", "Brand", "Pharmacode", "NZMT CTPP ID",
+           "Price", "Subsidy", "Alternate", "Per", "Fully subsidised"]
 
 
 def _parse_workbook(ws) -> List[dict]:
@@ -41,6 +45,8 @@ def _parse_workbook(ws) -> List[dict]:
     for row in ws.iter_rows(values_only=True):
         if row_idx < DATA_START:
             row_idx += 1
+            if row_idx == DATA_START and [str(c).strip() for c in row[:10]] != COLUMNS:
+                raise ValueError(f"[pharmac_drugs] unknown columns: {row[:10]}")
             continue
         row_idx += 1
 
@@ -106,7 +112,7 @@ class PharmacDrugsSource(Source):
             data = b""
             for chunk in r.iter_content(65536):
                 data += chunk
-            cache_xlsx.write_bytes(data)
+            cache_xlsx.write_bytes(need_zip(self.name, data))
 
         wb = openpyxl.load_workbook(cache_xlsx, read_only=True, data_only=True)
         if SHEET_NAME not in wb.sheetnames:
@@ -117,6 +123,7 @@ class PharmacDrugsSource(Source):
         rows = _parse_workbook(ws)
         wb.close()
 
+        need_rows(self.name, rows)
         return rows, None
 
 

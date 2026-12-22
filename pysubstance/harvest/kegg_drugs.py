@@ -40,6 +40,8 @@ from typing import Dict, List, Tuple
 
 from harvestkit.engine import Page, Source, register, run_cli
 
+from pysubstance.harvest._checks import need_rows
+
 LIST_URL = "https://rest.kegg.jp/list/drug"
 GET_URL = "https://rest.kegg.jp/get/{ids}"
 BATCH = 10
@@ -165,6 +167,7 @@ class KeggDrugsSource(Source):
             parts = line.split("\t", 1)
             if len(parts) == 2:
                 entries.append((parts[0].strip(), parts[1].strip()))
+        need_rows(self.name, entries, "drug list")
         return entries
 
     def _ids(self) -> List[str]:
@@ -178,9 +181,9 @@ class KeggDrugsSource(Source):
         self.throttle.wait()
         url = GET_URL.format(ids="+".join(ids))
         r = self.session().get(url, timeout=60)
-        if r.status_code == 404:
-            return ""
         r.raise_for_status()
+        if not r.text.rstrip().endswith("///"):
+            raise ValueError(f"[{self.name}] the answer to {url} is not whole KEGG records")
         return r.text
 
     def fetch(self, cursor: int) -> Page:
@@ -192,35 +195,24 @@ class KeggDrugsSource(Source):
         batch_ids = ids[offset:offset + BATCH]
         raw = self._fetch_batch(batch_ids)
 
+        records = {r["kegg_id"]: r for r in map(_parse_kegg_record, _split_records(raw))}
+        missing = [kid for kid in batch_ids if kid not in records]
+        if missing:
+            raise ValueError(f"[{self.name}] no record for {missing}")
+
         rows: List[dict] = []
-        if not raw:
-            for kid in batch_ids:
-                name_raw = self._kegg_name_raw.get(kid, "")
-                names, tags = _parse_names(name_raw)
-                rows.append({
-                    "kegg_id": kid,
-                    "names": names,
-                    "tags": tags,
-                    "formula": "",
-                    "drug_class": [],
-                    "name_raw": name_raw,
-                })
-        else:
-            for rec_text in _split_records(raw):
-                parsed = _parse_kegg_record(rec_text)
-                kid = parsed["kegg_id"]
-                if not kid:
-                    continue
-                name_raw = self._kegg_name_raw.get(kid, parsed.get("names_block", ""))
-                names, tags = _parse_names(parsed["names_block"] or name_raw)
-                rows.append({
-                    "kegg_id": kid,
-                    "names": names,
-                    "tags": tags,
-                    "formula": parsed["formula"],
-                    "drug_class": parsed["drug_class"],
-                    "name_raw": name_raw,
-                })
+        for kid in batch_ids:
+            parsed = records[kid]
+            name_raw = self._kegg_name_raw.get(kid, parsed["names_block"])
+            names, tags = _parse_names(parsed["names_block"] or name_raw)
+            rows.append({
+                "kegg_id": kid,
+                "names": names,
+                "tags": tags,
+                "formula": parsed["formula"],
+                "drug_class": parsed["drug_class"],
+                "name_raw": name_raw,
+            })
 
         next_cursor = offset + BATCH if offset + BATCH < len(ids) else None
         return rows, next_cursor

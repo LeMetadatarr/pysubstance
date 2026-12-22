@@ -32,6 +32,8 @@ from typing import Any, Dict, List, Optional
 
 from harvestkit.engine import Source, _HttpMixin, register, run_cli
 
+from pysubstance.harvest._checks import need_list, need_rows
+
 BASE = "https://rxnav.nlm.nih.gov/REST"
 TARGET_TTYS = ["IN", "BN", "SCD", "SBD", "SCDC", "SBDC", "GPCK", "BPCK", "MIN", "PIN"]
 BATCH = 50
@@ -76,12 +78,10 @@ class RxNormSource(_HttpMixin, Source):
             return self._concepts
         all_concepts: List[dict] = []
         for tty in TARGET_TTYS:
-            try:
-                data = self._get("allconcepts", tty=tty)
-                concepts = (data.get("minConceptGroup") or {}).get("minConcept") or []
-                all_concepts.extend(concepts)
-            except Exception:
-                pass
+            data = self._get("allconcepts", tty=tty)
+            concepts = need_list(self.name, data, "minConceptGroup.minConcept")
+            need_rows(self.name, concepts, f"{tty} concepts")
+            all_concepts.extend(concepts)
         seen_for_dedup: dict = {}
         for c in all_concepts:
             cid = c.get("rxcui", "")
@@ -92,12 +92,11 @@ class RxNormSource(_HttpMixin, Source):
 
     def _get_atc(self, rxcui: str) -> List[str]:
         """Fetch ATC codes for an ingredient CUI via the property endpoint."""
-        try:
-            data = self._get(f"rxcui/{rxcui}/property", propName="ATC")
-            props = (data.get("propConceptGroup") or {}).get("propConcept") or []
-            return [p["propValue"] for p in props if p.get("propValue")]
-        except Exception:
+        data = self._get(f"rxcui/{rxcui}/property", propName="ATC")
+        if not data:  # the API answers {} when the ingredient has no code
             return []
+        props = need_list(self.name, data, "propConceptGroup.propConcept")
+        return [p["propValue"] for p in props if p.get("propValue")]
 
     def map_row(self, concept: Dict[str, Any], atc: List[str]) -> Dict[str, Any]:
         return {

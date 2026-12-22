@@ -13,6 +13,9 @@ Schema per row:
   topical, withdrawn_flag, black_box_warning,
   synonyms[]{name, syn_type, language}, pubchem_cid, inchi, canonical_smiles
 
+A flag that ChEMBL does not give (``oral``, ``withdrawn_flag``,
+``black_box_warning`` and the others) is null, never false.
+
 The end signal is ChEMBL's own ``page_meta.total_count`` rather than a
 short-page check, so :meth:`fetch` is overridden directly to match exactly.
 
@@ -25,6 +28,8 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from harvestkit.engine import PaginatedJSONSource, register, run_cli
+
+from pysubstance.harvest._checks import need_count, need_list
 
 BASE = "https://www.ebi.ac.uk/chembl/api/data/molecule.json"
 PAGE = 100
@@ -99,8 +104,6 @@ class ChemblDrugsSource(PaginatedJSONSource):
             "offset": offset,
         }
         r = self.session().get(self.base, params=params, timeout=30)
-        if r.status_code == 404:
-            return {}
         r.raise_for_status()
         return r.json()
 
@@ -117,11 +120,11 @@ class ChemblDrugsSource(PaginatedJSONSource):
             "atc_classifications": mol.get("atc_classifications") or [],
             "usan_stem": mol.get("usan_stem") or "",
             "usan_stem_definition": mol.get("usan_stem_definition") or "",
-            "oral": mol.get("oral", False),
-            "parenteral": mol.get("parenteral", False),
-            "topical": mol.get("topical", False),
-            "withdrawn_flag": mol.get("withdrawn_flag", False),
-            "black_box_warning": mol.get("black_box_warning", False),
+            "oral": mol.get("oral"),
+            "parenteral": mol.get("parenteral"),
+            "topical": mol.get("topical"),
+            "withdrawn_flag": mol.get("withdrawn_flag"),
+            "black_box_warning": mol.get("black_box_warning"),
             "synonyms": [
                 {
                     "name": s.get("synonyms", ""),
@@ -138,16 +141,16 @@ class ChemblDrugsSource(PaginatedJSONSource):
     def fetch(self, cursor: int):
         offset = int(cursor or 0)
         data = self._get_page(offset)
-        if not data:
-            return [], None
-        molecules: List[Dict[str, Any]] = data.get("molecules") or []
+        molecules: List[Dict[str, Any]] = need_list(self.name, data, "molecules")
+        page_total = need_count(self.name, data, "page_meta.total_count")
         if not molecules:
+            if offset < page_total or not page_total:
+                raise ValueError(f"[{self.name}] an empty page at {offset} of {page_total} molecules")
             return [], None
 
         rows = [self.map_row(m) for m in molecules]
 
         next_offset = offset + len(molecules)
-        page_total = data.get("page_meta", {}).get("total_count", 0)
         next_cursor = None if next_offset >= page_total else next_offset
         return rows, next_cursor
 

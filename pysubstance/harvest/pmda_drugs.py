@@ -3,21 +3,13 @@
 Scrapes the PMDA English review pages for approved drugs, yielding brand
 names, non-proprietary (INN/generic) names, and approval dates.
 
-Pages scraped:
+The whole list is on one page, in one table for each letter:
   https://www.pmda.go.jp/english/review-services/reviews/approved-information/drugs/0001.html
-  https://www.pmda.go.jp/english/review-services/reviews/approved-information/drugs/0002.html
-  ... (stops on 404)
 
 Schema per row:
   brand_name, nonproprietary_name, approved_in, language, country
 
-Deviation from the original: the original walked pages forever, stopping
-only on an HTTP 404. :class:`PaginatedHTMLSource` normally stops on an empty
-parsed page instead, which would misfire on any page that legitimately has
-no matching table. ``fetch`` is overridden to talk to the session directly
-and replicate the original's "stop on 404 only" behaviour, while everything
-else (session/session/parsing) still rides the engine's HTML pagination
-class.
+A page without such a table stops the run with an error.
 
 Run it::
 
@@ -29,9 +21,11 @@ from typing import List
 
 from harvestkit.engine import PaginatedHTMLSource, Page, register, run_cli
 
-BASE_URL = (
+from pysubstance.harvest._checks import need_rows
+
+LIST_URL = (
     "https://www.pmda.go.jp/english/review-services/reviews/"
-    "approved-information/drugs/{page:04d}.html"
+    "approved-information/drugs/0001.html"
 )
 # Expected table headers (case-insensitive partial match)
 EXPECTED_HEADERS = {"brand name", "non-proprietary name", "approved in"}
@@ -103,16 +97,12 @@ class PMDADrugsSource(PaginatedHTMLSource):
     def fetch(self, cursor: int) -> Page:
         from bs4 import BeautifulSoup
 
-        page = int(cursor)
-        url = BASE_URL.format(page=page)
         self.throttle.wait()
-        resp = self.session().get(url, timeout=self.timeout)
-        if resp.status_code == 404:
-            return [], None
+        resp = self.session().get(LIST_URL, timeout=self.timeout)
         resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "html.parser")
-        rows = _parse_page(soup)
-        return rows, page + 1
+        rows = _parse_page(BeautifulSoup(resp.text, "html.parser"))
+        need_rows(self.name, rows, "drug table")
+        return rows, None
 
 
 if __name__ == "__main__":

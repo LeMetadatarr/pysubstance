@@ -24,9 +24,11 @@ Run it::
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Tuple
 
 from harvestkit.engine import PaginatedJSONSource, register, run_cli
+
+from pysubstance.harvest._checks import need_count, need_list
 
 BASE = "https://dailymed.nlm.nih.gov/dailymed/services/v2"
 PAGE = 100
@@ -59,26 +61,28 @@ class DailyMedNamesSource(PaginatedJSONSource):
     def _get_names_page(self, page: int) -> dict:
         self.throttle.wait()
         r = self.session().get(f"{BASE}/drugnames.json", params={"pagesize": PAGE, "page": page}, timeout=30)
-        if r.status_code == 404:
-            return {}
         r.raise_for_status()
         return r.json()
 
     def _get_spls_page(self, page: int) -> dict:
         self.throttle.wait()
         r = self.session().get(f"{BASE}/spls.json", params={"pagesize": PAGE, "page": page}, timeout=30)
-        if r.status_code == 404:
-            return {}
         r.raise_for_status()
         return r.json()
+
+    def _check(self, data: dict, page: int) -> Tuple[List[dict], int]:
+        items = need_list(self.name, data, "data")
+        total_pages = need_count(self.name, data, "metadata.total_pages")
+        if not items and (page == 1 or page <= total_pages):
+            raise ValueError(f"[{self.name}] page {page} of {total_pages} is empty")
+        return items, total_pages
 
     def fetch(self, cursor: Dict[str, Any]):
         stage = cursor.get("stage", "names")
 
         if stage == "names":
             page = int(cursor.get("page", 1))
-            data = self._get_names_page(page)
-            items = (data.get("data") or []) if data else []
+            items, total_pages = self._check(self._get_names_page(page), page)
 
             rows = [
                 {"name_type": d.get("name_type", ""), "drug_name": d.get("drug_name", ""),
@@ -86,8 +90,7 @@ class DailyMedNamesSource(PaginatedJSONSource):
                 for d in items if d.get("drug_name")
             ]
 
-            total_pages = (data.get("metadata", {}) or {}).get("total_pages", 1) if data else 1
-            if not data or not items or page >= total_pages:
+            if page >= total_pages:
                 next_cursor = {"stage": "spls", "page": 1}
             else:
                 next_cursor = {"stage": "names", "page": page + 1}
@@ -95,8 +98,7 @@ class DailyMedNamesSource(PaginatedJSONSource):
 
         if stage == "spls":
             page = int(cursor.get("page", 1))
-            data = self._get_spls_page(page)
-            items = (data.get("data") or []) if data else []
+            items, total_pages = self._check(self._get_spls_page(page), page)
 
             rows = [
                 {"name_type": "SPL", "drug_name": d.get("title", ""),
@@ -105,8 +107,7 @@ class DailyMedNamesSource(PaginatedJSONSource):
                 for d in items if d.get("title")
             ]
 
-            total_pages = (data.get("metadata", {}) or {}).get("total_pages", 1) if data else 1
-            if not data or not items or page >= total_pages:
+            if page >= total_pages:
                 next_cursor = None
             else:
                 next_cursor = {"stage": "spls", "page": page + 1}

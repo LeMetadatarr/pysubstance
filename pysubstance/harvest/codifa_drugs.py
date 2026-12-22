@@ -22,6 +22,10 @@ This means the intermediate un-enriched rows are never written, and a crash
 mid-letter re-does that whole letter on restart instead of resuming from a
 detail-page offset — the emitted row schema is unchanged.
 
+A letter without a drug, a detail page without a detail, or a failed request
+stops the run at that letter. A drug whose detail page is gone (404) keeps the
+fields of the listing.
+
 Uses ``unblock_requests.CloudflareSession`` (mirroring the original) with
 TLS verification disabled, matching the original's ``verify=False``.
 
@@ -31,9 +35,14 @@ Run it::
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
+
+from pysubstance.harvest._checks import need_rows
+
+LOG = logging.getLogger(__name__)
 
 _BASE = "https://www.codifa.it"
 _LETTERS = list("abcdefghijklmnopqrstuvwxyz")
@@ -137,6 +146,19 @@ class CodifaDrugsSource(_HttpMixin, Source):
         r.raise_for_status()
         return r
 
+    def _detail(self, href: str) -> Dict[str, Any]:
+        url = _detail_url(href)
+        self.throttle.wait()
+        r = self.session().get(url, timeout=60, verify=False)
+        if r.status_code == 404:
+            LOG.warning("[%s] no detail page, the row has only its name: %s", self.name, url)
+            return {}
+        r.raise_for_status()
+        detail = _parse_detail_page(r.text)
+        if not detail:
+            raise ValueError(f"[{self.name}] no drug details on {url}")
+        return detail
+
     def fetch(self, cursor: int) -> Page:
         import urllib3
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -148,15 +170,11 @@ class CodifaDrugsSource(_HttpMixin, Source):
         letter = _LETTERS[idx]
         r = self._get(_letter_url(letter))
         drugs = _parse_letter_page(r.text, letter)
+        need_rows(self.name, drugs, f"drugs for {letter!r}")
 
         rows = []
         for d in drugs:
-            r2 = None
-            try:
-                r2 = self._get(_detail_url(d["href"]))
-                detail = _parse_detail_page(r2.text)
-            except Exception:
-                detail = {}
+            detail = self._detail(d["href"])
             row = {
                 "brand_name": d["brand_name"],
                 "slug": d["slug"],

@@ -27,6 +27,8 @@ from typing import Any, Dict, List, Optional
 
 from harvestkit.engine import PaginatedJSONSource, register, run_cli
 
+from pysubstance.harvest._checks import need_count, need_list
+
 BASE = "https://drugs.ncats.io/api/v1/substances"
 PAGE = 100
 
@@ -67,8 +69,6 @@ class WhoInnSource(PaginatedJSONSource):
             "view": "full",
         }
         r = self.session().get(BASE, params=params, timeout=45)
-        if r.status_code in (404, 500, 502, 503):
-            return {}
         r.raise_for_status()
         return r.json()
 
@@ -101,9 +101,12 @@ class WhoInnSource(PaginatedJSONSource):
         name_type = NAME_TYPES[type_idx]
 
         data = self._get_page(skip, name_type)
-        items = (data.get("content") or []) if data else []
+        items = need_list(self.name, data, "content")
+        page_total = need_count(self.name, data, "total")
 
-        if not data or not items:
+        if not items:
+            if skip < page_total:
+                raise ValueError(f"[{self.name}] an empty page at {skip} of {page_total} {name_type} names")
             next_type = type_idx + 1
             next_cursor = {"type_idx": next_type, "skip": 0} if next_type < len(NAME_TYPES) else None
             return [], next_cursor
@@ -111,7 +114,6 @@ class WhoInnSource(PaginatedJSONSource):
         rows = [self.map_row(sub) for sub in items]
 
         new_skip = skip + len(items)
-        page_total = data.get("total", 0)
         if new_skip >= page_total:
             next_type = type_idx + 1
             next_cursor = {"type_idx": next_type, "skip": 0} if next_type < len(NAME_TYPES) else None

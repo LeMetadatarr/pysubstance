@@ -24,6 +24,8 @@ from typing import Any, Dict, Optional
 
 from harvestkit.engine import Page, PaginatedJSONSource, register, run_cli
 
+from pysubstance.harvest._checks import need_count, need_list
+
 BASE = "https://cima.aemps.es/cima/rest/medicamentos"
 PAGE_SIZE = 200
 
@@ -85,11 +87,13 @@ class AempsDrugsSource(PaginatedJSONSource):
 
         page = int(cursor or 1)
         data = self.get_json(self.base, {"pagina": page})
-        total = int(data.get("totalFilas", 0))
+        total = need_count(self.name, data, "totalFilas")
         page_size = int(data.get("tamanioPagina", self.page_size)) or self.page_size
-        total_pages = math.ceil(total / page_size) if page_size else 0
+        total_pages = math.ceil(total / page_size)
 
-        rows = [self.map_row(item) for item in data.get("resultados", [])]
+        rows = [self.map_row(item) for item in need_list(self.name, data, "resultados")]
+        if not rows and (page == 1 or page <= total_pages):
+            raise ValueError(f"[{self.name}] page {page} of {total_pages} is empty")
         next_cursor = page + 1 if page < total_pages else None
         return rows, next_cursor
 

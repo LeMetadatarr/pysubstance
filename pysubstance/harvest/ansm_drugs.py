@@ -29,12 +29,15 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from collections import defaultdict
 from typing import Dict, List
 
 import requests
 
 from harvestkit.engine import Page, Source, register, run_cli
+
+from pysubstance.harvest._checks import need_rows
 
 SPECIALITES_URL = (
     "https://base-donnees-publique.medicaments.gouv.fr/download/file/CIS_bdpm.txt"
@@ -90,6 +93,10 @@ class AnsmDrugsSource(Source):
                 "dosage": row[4].strip() if len(row) > 4 else "",
             })
 
+        if not all(re.fullmatch(r"\d{8}", cis) for cis in substances):
+            raise ValueError(f"[{self.name}] {COMPO_URL} is not the composition table")
+        need_rows(self.name, substances, "compositions")
+
         # Phase 2: speciality list.
         spec_text = _download(session, SPECIALITES_URL)
         rows: List[dict] = []
@@ -98,6 +105,8 @@ class AnsmDrugsSource(Source):
             if len(row) < 2:
                 continue
             cis = row[0].strip()
+            if len(row) < 11 or not re.fullmatch(r"\d{8}", cis):
+                raise ValueError(f"[{self.name}] not a row of the speciality table: {row[:3]}")
             rows.append({
                 "cis_code": cis,
                 "specialite_name": row[1].strip() if len(row) > 1 else "",
@@ -111,6 +120,7 @@ class AnsmDrugsSource(Source):
                 "source": "ansm",
             })
 
+        need_rows(self.name, rows)
         return rows, None
 
 

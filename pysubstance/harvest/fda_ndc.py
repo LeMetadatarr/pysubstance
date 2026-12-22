@@ -30,6 +30,8 @@ from typing import List
 
 from harvestkit.engine import Page, Source, register, run_cli
 
+from pysubstance.harvest._checks import need_columns, need_rows, need_zip
+
 ZIP_URL = "https://www.accessdata.fda.gov/cder/ndctext.zip"
 PRODUCT_FILE = "product.txt"
 
@@ -51,8 +53,8 @@ def _row(r: dict) -> dict:
         "active_ingred_unit": r.get("ACTIVE_INGRED_UNIT", ""),
         "pharm_classes": r.get("PHARM_CLASSES", ""),
         "deaschedule": r.get("DEASCHEDULE", ""),
-        "marketing_start_date": r.get("MARKETINGSTART", ""),
-        "marketing_end_date": r.get("MARKETINGEND", ""),
+        "marketing_start_date": r.get("STARTMARKETINGDATE", ""),
+        "marketing_end_date": r.get("ENDMARKETINGDATE", ""),
         "listing_record_certified_through": r.get("LISTING_RECORD_CERTIFIED_THROUGH", ""),
     }
 
@@ -81,14 +83,18 @@ class FdaNdcSource(Source):
             s.headers["User-Agent"] = "Mozilla/5.0"
             r = s.get(ZIP_URL, timeout=120)
             r.raise_for_status()
-            cache_zip.write_bytes(r.content)
+            cache_zip.write_bytes(need_zip(self.name, r.content))
 
         with zipfile.ZipFile(cache_zip) as z:
             with z.open(PRODUCT_FILE) as f:
                 text = f.read().decode("utf-8", errors="replace")
 
         reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+        need_columns(self.name, reader.fieldnames, [
+            "PRODUCTNDC", "NONPROPRIETARYNAME", "PROPRIETARYNAME", "SUBSTANCENAME",
+            "STARTMARKETINGDATE", "ENDMARKETINGDATE"])
         rows: List[dict] = [_row(item) for item in reader]
+        need_rows(self.name, rows)
 
         return rows, None
 

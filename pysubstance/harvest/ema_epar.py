@@ -28,7 +28,9 @@ from __future__ import annotations
 import io
 from typing import Any, Dict, Iterator, List, Optional
 
-from harvestkit.engine import Page, Source, register, run_cli
+from harvestkit.engine import Page, Source, _HttpMixin, register, run_cli
+
+from pysubstance.harvest._checks import need_rows, need_zip
 
 XLSX_URL = (
     "https://www.ema.europa.eu/en/documents/report/"
@@ -39,12 +41,13 @@ XLSX_URL = (
 # Matching is case-insensitive, first match wins.
 _COL_MAP = [
     ("medicine name", "medicine_name"),
-    ("inn", "inn_common_name"),
+    ("name of medicine", "medicine_name"),
+    ("(inn)", "inn_common_name"),
     ("common name", "inn_common_name"),
     ("active substance", "active_substance"),
     ("product number", "product_number"),
     ("authorisation status", "authorisation_status"),
-    ("authorisation date", "date_of_authorisation"),
+    ("medicine status", "authorisation_status"),
     ("date of authorisation", "date_of_authorisation"),
     ("atc code", "atc_code"),
     ("atc", "atc_code"),
@@ -56,6 +59,12 @@ _COL_MAP = [
     ("url", "url"),
     ("product page", "url"),
 ]
+
+# Matched whole: "Refusal of marketing authorisation date" is another column.
+_DATE_COLUMNS = ("marketing authorisation date", "authorisation date")
+
+#: A table without these is not the medicines report.
+_NEEDED = ("medicine_name", "active_substance", "authorisation_status")
 
 _EMPTY_RECORD = {
     "medicine_name": "",
@@ -75,6 +84,8 @@ _EMPTY_RECORD = {
 
 def _map_column(header: str) -> Optional[str]:
     h = header.lower().strip()
+    if h in _DATE_COLUMNS:
+        return "date_of_authorisation"
     for keyword, field in _COL_MAP:
         if keyword in h:
             return field
@@ -114,6 +125,10 @@ def _parse_xlsx(xlsx_bytes: bytes) -> Iterator[dict]:
             if _is_header_row(row):
                 header_idx = row_idx
                 col_map = [_map_column(_cell_value(c)) for c in row]
+                missing = [f for f in _NEEDED if f not in col_map]
+                if missing:
+                    raise ValueError(f"[ema_epar] no column for {missing} in "
+                                     f"{[_cell_value(c) for c in row if c.value is not None]}")
             continue
 
         values = [_cell_value(c) for c in row]
@@ -130,7 +145,7 @@ def _parse_xlsx(xlsx_bytes: bytes) -> Iterator[dict]:
 
 
 @register
-class EmaEparSource(Source):
+class EmaEparSource(_HttpMixin, Source):
     name = "ema_epar"
     id_field = ""
     default_delay = 1.0
@@ -165,7 +180,8 @@ class EmaEparSource(Source):
                 chunks.append(chunk)
         xlsx_bytes = b"".join(chunks)
 
-        rows = list(_parse_xlsx(xlsx_bytes))
+        rows = list(_parse_xlsx(need_zip(self.name, xlsx_bytes)))
+        need_rows(self.name, rows)
         return rows, None
 
 

@@ -31,6 +31,8 @@ from typing import Iterator, Optional
 
 from harvestkit.engine import Page, Source, register, run_cli
 
+from pysubstance.harvest._checks import need_columns, need_rows
+
 OPEN_CSV_LATEST = "https://go.drugbank.com/releases/latest/downloads/all-open-data-csv"
 
 
@@ -58,6 +60,7 @@ def _parse_row(row: dict) -> dict:
 
 def _iter_csv(text: str) -> Iterator[dict]:
     reader = csv.DictReader(io.StringIO(text))
+    need_columns("drugbank_open", reader.fieldnames, ["DrugBank ID", "Name"])
     for row in reader:
         yield _parse_row(row)
 
@@ -122,6 +125,7 @@ class DrugbankOpenSource(Source):
             text = self._download_csv()
 
         rows = list(_iter_csv(text))
+        need_rows(self.name, rows)
         return rows, None
 
 

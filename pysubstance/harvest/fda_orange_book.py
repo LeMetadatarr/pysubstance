@@ -28,12 +28,15 @@ import io
 import zipfile
 from typing import Iterator
 
-from harvestkit.engine import Page, Source, register, run_cli
+from harvestkit.engine import Page, Source, _HttpMixin, register, run_cli
+
+from pysubstance.harvest._checks import need_rows, need_zip
 
 ZIP_URL = "https://www.fda.gov/media/76860/download"
 PRODUCTS_FILE = "products.txt"
 SEP = "~"
-HEADER_PREFIX = "Ingredient"
+HEADER = ("Ingredient~DF;Route~Trade_Name~Applicant~Strength~Appl_Type~Appl_No~"
+          "Product_No~TE_Code~Approval_Date~RLD~RS~Type~Applicant_Full_Name")
 
 
 def _parse_products(zip_bytes: bytes) -> Iterator[dict]:
@@ -47,12 +50,14 @@ def _parse_products(zip_bytes: bytes) -> Iterator[dict]:
         with zf.open(target) as fh:
             raw = fh.read().decode("latin-1")
 
-    for line in raw.splitlines():
+    header, *lines = raw.splitlines() or [""]
+    if header.strip() != HEADER:
+        raise ValueError(f"[fda_orange_book] unknown columns in {target}: {header[:200]!r}")
+
+    for line in lines:
         line = line.strip()
         if not line:
             continue
-        if line.startswith(HEADER_PREFIX):
-            continue  # skip header row(s)
         parts = line.split(SEP)
         if len(parts) < 14:
             parts += [""] * (14 - len(parts))
@@ -84,7 +89,7 @@ def _parse_products(zip_bytes: bytes) -> Iterator[dict]:
 
 
 @register
-class FdaOrangeBookSource(Source):
+class FdaOrangeBookSource(_HttpMixin, Source):
     name = "fda_orange_book"
     id_field = ""
     default_delay = 1.0
@@ -119,7 +124,8 @@ class FdaOrangeBookSource(Source):
                 chunks.append(chunk)
         zip_bytes = b"".join(chunks)
 
-        rows = list(_parse_products(zip_bytes))
+        rows = list(_parse_products(need_zip(self.name, zip_bytes)))
+        need_rows(self.name, rows)
         return rows, None
 
 
