@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "26 pharma/drug-registry bulk harvesters (national drug registries, ATC/INN catalogues, FDA/EMA/DrugBank/ChEMBL/PubChem) grouped on the harvestkit engine."
 readme = "README.md"
 license = { text = "Apache-2.0" }
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 authors = [
     { name = "JarbasAi", email = "jarbasai@mailfence.com" },
 ]
@@ -17,17 +17,16 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Intended Audience :: Developers",
     "Topic :: Internet :: WWW/HTTP",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    # TODO: switch to "harvestkit>=0.1.0a1" once harvestkit is published to PyPI
-    "harvestkit @ git+https://github.com/LeMetadatarr/harvestkit@dev",
+    "harvestkit>=0.1.1a1",
     "requests>=2.25",
     "beautifulsoup4>=4.10",
     "openpyxl>=3.0",
@@ -54,3 +53,6 @@ include = ["pysubstance*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "pysubstance.version.__version__"}
+
+[tool.pytest.ini_options]
+markers = ["live: needs the network (deselected in CI with -m 'not live')"]

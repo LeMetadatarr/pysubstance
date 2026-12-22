@@ -8,7 +8,6 @@ on:
 jobs:
   release_preview:
     uses: OpenVoiceOS/gh-automations/.github/workflows/release-preview.yml@dev
-    secrets: inherit
     with:
       package_name: 'pysubstance'
       version_file: 'pysubstance/version.py'
