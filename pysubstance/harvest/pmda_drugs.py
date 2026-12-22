@@ -67,7 +67,7 @@ def _parse_page(soup) -> List[dict]:
             brand = cells[brand_idx].get_text(strip=True)
             inn = cells[inn_idx].get_text(strip=True)
             approved = cells[approved_idx].get_text(strip=True)
-            if not brand and not inn:
+            if (not brand and not inn) or brand.lower() == headers[brand_idx]:
                 continue
             results.append({
                 "brand_name": brand,
@@ -97,6 +97,8 @@ class PMDADrugsSource(PaginatedHTMLSource):
     def fetch(self, cursor: int) -> Page:
         from bs4 import BeautifulSoup
 
+        if cursor != self.first_page:  # a checkpoint of a walk over further pages
+            return [], None
         self.throttle.wait()
         resp = self.session().get(LIST_URL, timeout=self.timeout)
         resp.raise_for_status()

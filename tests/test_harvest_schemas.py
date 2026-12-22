@@ -10,6 +10,10 @@ engine change can't silently alter the output schema.
 """
 from __future__ import annotations
 
+import re
+from datetime import datetime, timedelta
+
+import pytest
 from bs4 import BeautifulSoup
 
 from harvestkit.engine import all_sources
@@ -90,11 +94,14 @@ def test_openfda_map_row_flattens_openfda_block():
     assert row["boxed_warning"] == ""              # absent -> ""
 
 
-def test_openfda_partitions_cover_years_plus_catchall():
-    parts = OpenFDALabels().partitions()
-    assert len(parts) == (2030 - 1950) + 1
-    assert parts[0] == {"search": "effective_time:[19500101+TO+19501231]"}
-    assert parts[-1] == {"search": "_missing_:effective_time"}
+def test_openfda_partitions_cover_every_day_once_plus_undated():
+    searches = [p["search"] for p in OpenFDALabels().partitions()]
+    assert searches[-1] == "_missing_:effective_time"
+    ranges = [re.fullmatch(r"effective_time:\[(\d{8}) TO (\d{8})\]", s).groups() for s in searches[:-1]]
+    assert (ranges[0][0], ranges[-1][1]) == ("00010101", "99991231")
+    for (_, end), (start, _) in zip(ranges, ranges[1:]):
+        day = datetime.strptime(end, "%Y%m%d") + timedelta(days=1)
+        assert day.strftime("%Y%m%d") == start
 
 
 def test_openfda_registered():
@@ -122,13 +129,12 @@ def test_pubchem_map_row_schema():
     }
 
 
-def test_pubchem_fetch_stops_when_search_empty():
+def test_pubchem_empty_search_before_the_total_raises():
     src = PubChemCompoundsSource()
     src._total_cids_cache = 100
     src._search_cids = lambda retstart, retmax=10000: []
-    rows, cursor = src.fetch(0)
-    assert rows == []
-    assert cursor is None
+    with pytest.raises(ValueError):
+        src.fetch(0)
 
 
 def test_pubchem_fetch_advances_retstart_and_stops_at_total():
@@ -174,7 +180,7 @@ def test_who_inn_fetch_advances_type_when_short_of_total():
 
 def test_who_inn_fetch_finishes_after_last_type():
     src = WhoInnSource()
-    src._get_page = lambda skip, name_type: {}
+    src._get_page = lambda skip, name_type: {"content": [], "total": 0}
     rows, cursor = src.fetch({"type_idx": len(NAME_TYPES) - 1, "skip": 0})
     assert rows == []
     assert cursor is None
@@ -264,7 +270,7 @@ def test_health_canada_drugs_fetch_returns_none_for_none_cursor():
     assert cursor is None
 
 
-def test_health_canada_drugs_parses_tsv_columns(tmp_path):
+def test_health_canada_drugs_parses_tsv_columns(tmp_path, monkeypatch):
     import zipfile
     from pysubstance.harvest.health_canada_drugs import _DRUG_COLS, _ING_COLS, _STATUS_COLS
 
@@ -281,7 +287,7 @@ def test_health_canada_drugs_parses_tsv_columns(tmp_path):
     src = HealthCanadaDrugsSource()
     src._output_dir = tmp_path
     import pysubstance.harvest.health_canada_drugs as mod
-    mod._download_zip = lambda output_dir: zip_path
+    monkeypatch.setattr(mod, "_download_zip", lambda output_dir: zip_path)
 
     rows, cursor = src.fetch(0)
     assert cursor is None
@@ -491,8 +497,9 @@ def test_titck_parse_workbook_filters_non_aktif(tmp_path):
 
     wb = openpyxl.Workbook()
     ws = wb.active
-    for _ in range(3):
-        ws.append([None] * 7)  # rows 1-3 are header/junk, data starts row 4
+    ws.append([None] * 7)
+    ws.append([None] * 7)
+    ws.append(["İlaç Adı", "Barkod", "ATC Kodu", "ATC Adı", "Firma Adı", "Reçete Türü", "Durumu"])
     ws.append(["Parol", "8699000000001", "N02BE01", "Paracetamol", "Firma A", "Normal", "Aktif"])
     ws.append(["Old Drug", "8699000000002", "N02BE02", "Old", "Firma B", "Normal", "Pasif"])
 
@@ -863,8 +870,10 @@ def test_pharmac_parse_workbook_dedups_by_composite_key():
 
     wb = openpyxl.Workbook()
     ws = wb.active
-    for _ in range(3):
-        ws.append([None] * 10)  # rows 1-3 junk/header, data starts row 4 (DATA_START=3, 0-idx)
+    ws.append([None] * 10)
+    ws.append([None] * 10)
+    ws.append(["Chemical", "Presentation", "Brand", "Pharmacode", "NZMT CTPP ID", "Price",
+               "Subsidy", "Alternate", "Per", "Fully subsidised"])
     ws.append(["Paracetamol", "500mg tab", "Panadol", "1234", "NZ001", 1.5, "$0.00", "", "tab", "Y"])
     ws.append(["Paracetamol", "500mg tab", "Panadol", "1234", "NZ001", 1.5, "$0.00", "", "tab", "Y"])
 
@@ -902,7 +911,7 @@ def test_fda_ndc_row_schema():
         "MARKETINGCATEGORYNAME": "OTC MONOGRAPH", "APPLICATIONNUMBER": "",
         "SUBSTANCENAME": "ACETAMINOPHEN", "ACTIVE_NUMERATOR_STRENGTH": "500",
         "ACTIVE_INGRED_UNIT": "mg/1", "PHARM_CLASSES": "", "DEASCHEDULE": "",
-        "MARKETINGSTART": "20200101", "MARKETINGEND": "",
+        "STARTMARKETINGDATE": "20200101", "ENDMARKETINGDATE": "",
         "LISTING_RECORD_CERTIFIED_THROUGH": "20241231",
     })
     assert row == {
@@ -1087,18 +1096,14 @@ def test_kegg_drugs_fetch_walks_batches_and_stops():
     assert rows[0]["formula"] == "C1"
 
 
-def test_kegg_drugs_fetch_falls_back_to_minimal_row_on_empty_response():
+def test_kegg_drugs_missing_record_raises():
     src = KeggDrugsSource()
     src.throttle.wait = lambda: None
     src._kegg_ids = ["D00001"]
     src._kegg_name_raw = {"D00001": "One (INN)"}
     src._fetch_batch = lambda ids: ""
-    rows, cursor = src.fetch(0)
-    assert rows == [{
-        "kegg_id": "D00001", "names": ["One"], "tags": {"One": ["INN"]},
-        "formula": "", "drug_class": [], "name_raw": "One (INN)",
-    }]
-    assert cursor is None
+    with pytest.raises(ValueError):
+        src.fetch(0)
 
 
 def test_kegg_drugs_fetch_returns_none_past_end():

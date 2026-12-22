@@ -20,11 +20,14 @@ Run it::
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, List
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 
 from pysubstance.harvest._checks import need_rows, need_zip
+
+LOG = logging.getLogger(__name__)
 
 # Landing page — scrape this to find the current xlsx URL
 LISTS_PAGE = "https://www.swissmedic.ch/swissmedic/de/home/services/listen_neu.html"
@@ -48,6 +51,7 @@ def _find_xlsx_url(html: str) -> str:
             if href.startswith("http"):
                 return href
             return "https://www.swissmedic.ch" + href
+    LOG.warning("[swissmedic] no link to the list on %s, trying %s", LISTS_PAGE, FALLBACK_XLSX_URL)
     return FALLBACK_XLSX_URL
 
 

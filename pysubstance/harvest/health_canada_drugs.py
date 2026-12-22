@@ -77,6 +77,7 @@ def _try_download(url: str, zip_path: Path) -> bool:
                 return False
             ct = r.headers.get("content-type", "")
             if "html" in ct.lower():
+                LOG.warning("[health_canada] %s answered with a web page", url)
                 return False
             downloaded = 0
             tmp = zip_path.with_suffix(".tmp")
@@ -85,6 +86,7 @@ def _try_download(url: str, zip_path: Path) -> bool:
                     fh.write(chunk)
                     downloaded += len(chunk)
             if downloaded < 100_000:
+                LOG.warning("[health_canada] %s answered with only %d bytes", url, downloaded)
                 tmp.unlink(missing_ok=True)
                 return False
             tmp.rename(zip_path)
