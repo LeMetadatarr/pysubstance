@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional
 
 from harvestkit.engine import PaginatedJSONSource, deep_get, register, run_cli
 
-from pysubstance.harvest._checks import need_count, need_list, need_rows
+from pysubstance.harvest._checks import need_count, need_keys, need_list, need_rows, need_seen
 
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 PUG = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
@@ -33,6 +33,10 @@ _PROPERTIES = ",".join([
     "IUPACName", "MolecularFormula", "MolecularWeight",
     "CanonicalSMILES", "InChI", "InChIKey", "Charge", "XLogP", "ExactMass",
 ])
+
+#: Not every compound has an ``IUPACName`` or an ``XLogP``.
+_KEYS = ("CID", "MolecularFormula", "MolecularWeight", "ConnectivitySMILES", "InChI", "InChIKey",
+         "Charge", "ExactMass")
 
 
 @register
@@ -87,6 +91,8 @@ class PubChemCompoundsSource(PaginatedJSONSource):
         data = self._get(f"{PUG}/compound/cid/{cid_str}/property/{_PROPERTIES}/JSON")
         props = {str(p["CID"]): p
                  for p in need_list(self.name, data, "PropertyTable.Properties")}
+        for record in props.values():
+            need_keys(self.name, record, _KEYS)
         missing = [c for c in cids if str(c) not in props]
         if missing:
             raise ValueError(f"[{self.name}] no properties for {len(missing)} compounds: {missing[:10]}")
@@ -105,11 +111,11 @@ class PubChemCompoundsSource(PaginatedJSONSource):
     def map_row(self, cid: int, props: dict, syns: List[str]) -> Dict[str, Any]:
         return {
             "cid": cid,
-            "iupac_name": props.get("IUPACName", ""),
+            "iupac_name": props.get("IUPACName"),
             "molecular_formula": props.get("MolecularFormula", ""),
             "molecular_weight": props.get("MolecularWeight"),
             # PubChem answers a request for CanonicalSMILES under its new name.
-            "canonical_smiles": props.get("ConnectivitySMILES") or props.get("CanonicalSMILES", ""),
+            "canonical_smiles": props.get("ConnectivitySMILES", ""),
             "inchi": props.get("InChI", ""),
             "inchikey": props.get("InChIKey", ""),
             "charge": props.get("Charge"),
@@ -143,6 +149,8 @@ class PubChemCompoundsSource(PaginatedJSONSource):
 
         next_retstart = retstart + len(batch_cids)
         next_cursor = None if next_retstart >= total_cids else next_retstart
+        if next_cursor is None:
+            need_seen(self, rows, ["iupac_name", "xlogp", "synonyms"])
         return rows, next_cursor
 
 

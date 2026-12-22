@@ -46,6 +46,8 @@ def _parse_letter_page(soup, seen: set) -> List[Dict[str, Any]]:
         parent_ul = parent_li.parent  # <ul>
         prev = parent_ul.find_previous_sibling()
         trade_name = prev.get_text(strip=True) if prev else ""
+        if not trade_name or not li_text:
+            raise ValueError(f"[fass_drugs] no trade name or no dosage form for {href}")
 
         key = (trade_name, npl_id)
         if key in seen:

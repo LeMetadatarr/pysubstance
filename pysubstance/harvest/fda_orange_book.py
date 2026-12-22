@@ -30,13 +30,27 @@ from typing import Iterator
 
 from harvestkit.engine import Page, Source, _HttpMixin, register, run_cli
 
-from pysubstance.harvest._checks import need_rows, need_zip
+from pysubstance.harvest._checks import need_rows, need_zip, read_table
 
 ZIP_URL = "https://www.fda.gov/media/76860/download"
 PRODUCTS_FILE = "products.txt"
 SEP = "~"
-HEADER = ("Ingredient~DF;Route~Trade_Name~Applicant~Strength~Appl_Type~Appl_No~"
-          "Product_No~TE_Code~Approval_Date~RLD~RS~Type~Applicant_Full_Name")
+COLUMNS = {
+    "ingredient": "Ingredient",
+    "df_route": "DF;Route",
+    "trade_name": "Trade_Name",
+    "applicant": "Applicant",
+    "strength": "Strength",
+    "appl_type": "Appl_Type",
+    "appl_no": "Appl_No",
+    "product_no": "Product_No",
+    "te_code": "TE_Code",
+    "approval_date": "Approval_Date",
+    "rld": "RLD",
+    "rs": "RS",
+    "drug_type": "Type",
+    "applicant_full_name": "Applicant_Full_Name",
+}
 
 
 def _parse_products(zip_bytes: bytes) -> Iterator[dict]:
@@ -50,42 +64,10 @@ def _parse_products(zip_bytes: bytes) -> Iterator[dict]:
         with zf.open(target) as fh:
             raw = fh.read().decode("latin-1")
 
-    header, *lines = raw.splitlines() or [""]
-    if header.strip() != HEADER:
-        raise ValueError(f"[fda_orange_book] unknown columns in {target}: {header[:200]!r}")
-
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        parts = line.split(SEP)
-        if len(parts) < 14:
-            parts += [""] * (14 - len(parts))
-
-        df_route = parts[1]
-        if ";" in df_route:
-            dosage_form, route = df_route.split(";", 1)
-        else:
-            dosage_form = df_route
-            route = ""
-
-        yield {
-            "ingredient": parts[0].strip(),
-            "dosage_form": dosage_form.strip(),
-            "route": route.strip(),
-            "trade_name": parts[2].strip(),
-            "applicant": parts[3].strip(),
-            "strength": parts[4].strip(),
-            "appl_type": parts[5].strip(),
-            "appl_no": parts[6].strip(),
-            "product_no": parts[7].strip(),
-            "te_code": parts[8].strip(),
-            "approval_date": parts[9].strip(),
-            "rld": parts[10].strip(),
-            "rs": parts[11].strip(),
-            "drug_type": parts[12].strip(),
-            "applicant_full_name": parts[13].strip(),
-        }
+    header, *lines = [line.split(SEP) for line in raw.splitlines()] or [[]]
+    for row in read_table("fda_orange_book", header, lines, COLUMNS):
+        dosage_form, _, route = row.pop("df_route").partition(";")
+        yield {**row, "dosage_form": dosage_form.strip(), "route": route.strip()}
 
 
 @register

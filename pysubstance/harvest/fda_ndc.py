@@ -23,40 +23,43 @@ Run it::
 """
 from __future__ import annotations
 
-import csv
-import io
 import zipfile
 from typing import List
 
 from harvestkit.engine import Page, Source, register, run_cli
 
-from pysubstance.harvest._checks import need_columns, need_rows, need_zip
+from pysubstance.harvest._checks import cached_zip, need_rows, read_table
 
 ZIP_URL = "https://www.accessdata.fda.gov/cder/ndctext.zip"
 PRODUCT_FILE = "product.txt"
 
 
-def _row(r: dict) -> dict:
-    return {
-        "product_ndc": r.get("PRODUCTNDC", ""),
-        "generic_name": r.get("NONPROPRIETARYNAME", ""),
-        "brand_name": r.get("PROPRIETARYNAME", ""),
-        "brand_name_suffix": r.get("PROPRIETARYNAMESUFFIX", ""),
-        "labeler_name": r.get("LABELERNAME", ""),
-        "product_type": r.get("PRODUCTTYPENAME", ""),
-        "dosage_form": r.get("DOSAGEFORMNAME", ""),
-        "route": [r.get("ROUTENAME", "")] if r.get("ROUTENAME") else [],
-        "marketing_category": r.get("MARKETINGCATEGORYNAME", ""),
-        "application_number": r.get("APPLICATIONNUMBER", ""),
-        "substance_name": r.get("SUBSTANCENAME", ""),
-        "active_numerator_strength": r.get("ACTIVE_NUMERATOR_STRENGTH", ""),
-        "active_ingred_unit": r.get("ACTIVE_INGRED_UNIT", ""),
-        "pharm_classes": r.get("PHARM_CLASSES", ""),
-        "deaschedule": r.get("DEASCHEDULE", ""),
-        "marketing_start_date": r.get("STARTMARKETINGDATE", ""),
-        "marketing_end_date": r.get("ENDMARKETINGDATE", ""),
-        "listing_record_certified_through": r.get("LISTING_RECORD_CERTIFIED_THROUGH", ""),
-    }
+COLUMNS = {
+    "product_ndc": "PRODUCTNDC",
+    "generic_name": "NONPROPRIETARYNAME",
+    "brand_name": "PROPRIETARYNAME",
+    "brand_name_suffix": "PROPRIETARYNAMESUFFIX",
+    "labeler_name": "LABELERNAME",
+    "product_type": "PRODUCTTYPENAME",
+    "dosage_form": "DOSAGEFORMNAME",
+    "route": "ROUTENAME",
+    "marketing_category": "MARKETINGCATEGORYNAME",
+    "application_number": "APPLICATIONNUMBER",
+    "substance_name": "SUBSTANCENAME",
+    "active_numerator_strength": "ACTIVE_NUMERATOR_STRENGTH",
+    "active_ingred_unit": "ACTIVE_INGRED_UNIT",
+    "pharm_classes": "PHARM_CLASSES",
+    "deaschedule": "DEASCHEDULE",
+    "marketing_start_date": "STARTMARKETINGDATE",
+    "marketing_end_date": "ENDMARKETINGDATE",
+    "listing_record_certified_through": "LISTING_RECORD_CERTIFIED_THROUGH",
+}
+
+
+def _parse_products(text: str) -> List[dict]:
+    header, *lines = [line.split("\t") for line in text.splitlines()] or [[]]
+    return [{**row, "route": [row["route"]] if row["route"] else []}
+            for row in read_table("fda_ndc", header, lines, COLUMNS)]
 
 
 @register
@@ -76,24 +79,19 @@ class FdaNdcSource(Source):
 
         output_dir = self._output_dir
         output_dir.mkdir(parents=True, exist_ok=True)
-        cache_zip = output_dir / "_fda_ndc.zip"
 
-        if not cache_zip.exists():
+        def download() -> bytes:
             s = requests.Session()
             s.headers["User-Agent"] = "Mozilla/5.0"
             r = s.get(ZIP_URL, timeout=120)
             r.raise_for_status()
-            cache_zip.write_bytes(need_zip(self.name, r.content))
+            return r.content
 
-        with zipfile.ZipFile(cache_zip) as z:
+        with zipfile.ZipFile(cached_zip(self.name, output_dir / "_fda_ndc.zip", download)) as z:
             with z.open(PRODUCT_FILE) as f:
                 text = f.read().decode("utf-8", errors="replace")
 
-        reader = csv.DictReader(io.StringIO(text), delimiter="\t")
-        need_columns(self.name, reader.fieldnames, [
-            "PRODUCTNDC", "NONPROPRIETARYNAME", "PROPRIETARYNAME", "SUBSTANCENAME",
-            "STARTMARKETINGDATE", "ENDMARKETINGDATE"])
-        rows: List[dict] = [_row(item) for item in reader]
+        rows = _parse_products(text)
         need_rows(self.name, rows)
 
         return rows, None

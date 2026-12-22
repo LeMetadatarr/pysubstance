@@ -17,11 +17,12 @@ Run it::
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 
-from pysubstance.harvest._checks import need_rows
+from pysubstance.harvest._checks import need_rows, read_table
 
 _SEARCH_URL = "https://grls.rosminzdrav.ru/GRLS.aspx"
 _CYRILLIC = list("абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
@@ -51,65 +52,36 @@ def _form_fields(html: str) -> Dict[str, str]:
     return fields
 
 
+#: Each header matches the pattern of one field only.
+_HEADERS = {
+    "reg_number": r"номер.*регистр|регистр\w* номер|(№|номер) ру",
+    "trade_name": r"торгов",
+    "inn_mnn": r"\bмнн\b|\binn\b|международн",
+    "manufacturer": r"производител|завод",
+    "country": r"стран",
+    "form": r"\bформ|лекарственн\w* форм",
+    "dosage": r"дозиров",
+}
+
+
 def _parse_results(html: str) -> List[Dict[str, Any]]:
-    """Parse the result HTML table from a GRLS search response."""
+    """Parse the result table of a GRLS search.
+
+    Raises:
+        ValueError: a table of drugs lacks one of the columns.
+    """
     from bs4 import BeautifulSoup
 
-    soup = BeautifulSoup(html, "html.parser")
-    rows = []
-
-    # GRLS renders results in a GridView table; look for a table with > 1 rows
-    for table in soup.find_all("table"):
-        trs = table.find_all("tr")
-        if len(trs) < 2:
+    for table in BeautifulSoup(html, "html.parser").find_all("table"):
+        header, *lines = [[c.get_text(" ", strip=True) for c in tr.find_all(["td", "th"])]
+                          for tr in table.find_all("tr")] or [[]]
+        names = [next((f for f, p in _HEADERS.items() if re.search(p, c.lower())), c) for c in header]
+        if not lines or not _HEADERS.keys() & set(names):
             continue
-        # Check if header row contains drug-registry-like columns
-        header_text = trs[0].get_text(" ", strip=True).lower()
-        if not any(kw in header_text for kw in ("регистр", "наименование", "препарат", "лекарств")):
-            continue
-        # Extract column indices from header
-        headers = [th.get_text(strip=True).lower() for th in trs[0].find_all(["th", "td"])]
-        for tr in trs[1:]:
-            cells = [td.get_text(strip=True) for td in tr.find_all("td")]
-            if not cells:
-                continue
-            row: Dict[str, Any] = {"language": "ru", "source": "grls"}
-            # Try to map cells to known fields by header position
-            for i, cell in enumerate(cells):
-                if i >= len(headers):
-                    break
-                h = headers[i]
-                if "регистр" in h or "номер" in h:
-                    row["reg_number"] = cell
-                elif "торгов" in h or "наименован" in h:
-                    row["trade_name"] = cell
-                elif "мнн" in h or "inn" in h or "международн" in h:
-                    row["inn_mnn"] = cell
-                elif "произв" in h or "завод" in h:
-                    row["manufacturer"] = cell
-                elif "стран" in h:
-                    row["country"] = cell
-                elif "форм" in h:
-                    row["form"] = cell
-                elif "доз" in h:
-                    row["dosage"] = cell
-            # Fallback positional mapping (GRLS typical column order)
-            if "reg_number" not in row and len(cells) >= 4:
-                row.setdefault("reg_number", cells[0])
-                row.setdefault("trade_name", cells[1])
-                row.setdefault("inn_mnn", cells[2])
-                row.setdefault("manufacturer", cells[3])
-                if len(cells) > 4:
-                    row.setdefault("country", cells[4])
-                if len(cells) > 5:
-                    row.setdefault("form", cells[5])
-                if len(cells) > 6:
-                    row.setdefault("dosage", cells[6])
-            if row.get("trade_name") or row.get("reg_number"):
-                rows.append(row)
-        if rows:
-            break  # found the right table
-    return rows
+        return [{"language": "ru", "source": "grls", **row}
+                for row in read_table("grls_drugs", names, lines, {f: f for f in _HEADERS})
+                if row["trade_name"] or row["reg_number"]]
+    return []
 
 
 @register

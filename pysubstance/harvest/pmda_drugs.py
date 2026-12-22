@@ -21,62 +21,31 @@ from typing import List
 
 from harvestkit.engine import PaginatedHTMLSource, Page, register, run_cli
 
-from pysubstance.harvest._checks import need_rows
+from pysubstance.harvest._checks import need_rows, read_table
 
 LIST_URL = (
     "https://www.pmda.go.jp/english/review-services/reviews/"
     "approved-information/drugs/0001.html"
 )
-# Expected table headers (case-insensitive partial match)
-EXPECTED_HEADERS = {"brand name", "non-proprietary name", "approved in"}
+COLUMNS = {
+    "brand_name": "Brand Name",
+    "nonproprietary_name": "Non-proprietary Name",
+    "approved_in": "Approved In",
+}
 
 
 def _parse_page(soup) -> List[dict]:
     """Extract drug rows from a PMDA approved-drug HTML page."""
     results = []
-
     for table in soup.find_all("table"):
-        # Find the header row
-        headers = []
-        header_row = table.find("tr")
-        if not header_row:
+        header, *lines = [[c.get_text(" ", strip=True) for c in tr.find_all(["td", "th"])]
+                          for tr in table.find_all("tr")] or [[]]
+        # The page has other tables; a drug table has one of the columns at least.
+        if not {c.casefold() for c in header} & {c.casefold() for c in COLUMNS.values()}:
             continue
-        for th in header_row.find_all(["th", "td"]):
-            headers.append(th.get_text(strip=True).lower())
-
-        # Check this table has the expected headers
-        if not EXPECTED_HEADERS.issubset(set(headers)):
-            continue
-
-        # Map column indices
-        try:
-            brand_idx = next(i for i, h in enumerate(headers) if "brand name" in h)
-            inn_idx = next(i for i, h in enumerate(headers) if "non-proprietary" in h)
-            approved_idx = next(i for i, h in enumerate(headers) if "approved in" in h)
-        except StopIteration:
-            continue
-
-        # Parse data rows (skip header row)
-        tbody = table.find("tbody")
-        row_source = tbody.find_all("tr") if tbody else table.find_all("tr")[1:]
-
-        for tr in row_source:
-            cells = tr.find_all(["td", "th"])
-            if len(cells) <= max(brand_idx, inn_idx, approved_idx):
-                continue
-            brand = cells[brand_idx].get_text(strip=True)
-            inn = cells[inn_idx].get_text(strip=True)
-            approved = cells[approved_idx].get_text(strip=True)
-            if (not brand and not inn) or brand.lower() == headers[brand_idx]:
-                continue
-            results.append({
-                "brand_name": brand,
-                "nonproprietary_name": inn,
-                "approved_in": approved,
-                "language": "en",
-                "country": "JP",
-            })
-
+        for row in read_table("pmda_drugs", header, lines, COLUMNS):
+            if row["brand_name"] or row["nonproprietary_name"]:
+                results.append({**row, "language": "en", "country": "JP"})
     return results
 
 

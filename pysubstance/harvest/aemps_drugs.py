@@ -24,10 +24,13 @@ from typing import Any, Dict, Optional
 
 from harvestkit.engine import Page, PaginatedJSONSource, register, run_cli
 
-from pysubstance.harvest._checks import need_count, need_list
+from pysubstance.harvest._checks import need_count, need_keys, need_list
 
 BASE = "https://cima.aemps.es/cima/rest/medicamentos"
 PAGE_SIZE = 200
+
+_KEYS = ("nregistro", "nombre", "labtitular", "labcomercializador", "viasAdministracion",
+         "formaFarmaceutica", "vtm", "dosis", "comerc", "receta", "generico", "huerfano")
 
 
 @register
@@ -61,7 +64,13 @@ class AempsDrugsSource(PaginatedJSONSource):
         return 1  # 1-indexed page, matching the original's `pagina` param
 
     def map_row(self, item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        vias = [v.get("nombre", "") for v in item.get("viasAdministracion", [])]
+        need_keys(self.name, item, _KEYS)
+        for part in ("formaFarmaceutica", "vtm"):
+            if item[part]:
+                need_keys(self.name, item[part], ["nombre"])
+        for via in item["viasAdministracion"] or []:
+            need_keys(self.name, via, ["nombre"])
+        vias = [v.get("nombre", "") for v in item["viasAdministracion"] or []]
         ff = item.get("formaFarmaceutica") or {}
         vtm = item.get("vtm") or {}
         return {
@@ -73,7 +82,7 @@ class AempsDrugsSource(PaginatedJSONSource):
             "forma_farmaceutica": ff.get("nombre", ""),
             "vtm": vtm.get("nombre", ""),
             "dosis": item.get("dosis", ""),
-            "comercializado": item.get("comercializado", None),
+            "comercializado": item["comerc"],
             "receta": item.get("receta", None),
             "generico": item.get("generico", None),
             "huerfano": item.get("huerfano", None),

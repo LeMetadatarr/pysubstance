@@ -20,82 +20,53 @@ Run it::
 """
 from __future__ import annotations
 
-import logging
+import re
 from typing import Any, List
+from urllib.parse import urljoin
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 
-from pysubstance.harvest._checks import need_rows, need_zip
+from pysubstance.harvest._checks import cached_zip, cell, need_rows, read_table
 
-LOG = logging.getLogger(__name__)
-
-# Landing page — scrape this to find the current xlsx URL
-LISTS_PAGE = "https://www.swissmedic.ch/swissmedic/de/home/services/listen_neu.html"
-# Fallback / confirmed URL (2026-06-30)
-FALLBACK_XLSX_URL = (
-    "https://www.swissmedic.ch/dam/swissmedic/de/dokumente/internetlisten/"
-    "zugelassene_arzneimittel_ham_ind.xlsx.download.xlsx/Zugelassene_Arzneimittel_HAM.xlsx"
+LISTS_PAGE = (
+    "https://www.swissmedic.ch/de/therapeutic-products-lists-data/"
+    "listen-und-verzeichnisse/verzeichnisse-humanarzneimittel.html"
 )
-HEADER_ROW = 6   # 0-indexed; row 7 in spreadsheet terms
-DATA_START = 7   # 0-indexed first data row
+#: "Zugelassene Arzneimittel HAM_ind": the human medicines with an indication.
+_LIST_NAME = "zugelassene_arzneimittel%20ham_ind"
+HEADER_ROW = 7
+#: The German half of each bilingual header.
+COLUMNS = {
+    "zulassungsnummer": "Zulassungs-nummer",
+    "bezeichnung": "Bezeichnung des Arzneimittels",
+    "zulassungsinhaber": "Zulassungsinhaberin",
+    "heilmittelcode": "Heilmittelcode",
+    "abgabekategorie": "Abgabekategorie Arzneimittel",
+    "erstzulassung": "Erstzulassungs-datum Arzneimittel",
+}
 
 
 def _find_xlsx_url(html: str) -> str:
-    """Scrape the Swissmedic lists page to find the current xlsx download URL."""
+    """Return the address of the current list, which changes each month."""
     from bs4 import BeautifulSoup
 
-    soup = BeautifulSoup(html, "html.parser")
-    for a in soup.find_all("a", href=True):
-        href = a["href"]
-        if "zugelassene_arzneimittel" in href.lower() and ".xlsx" in href.lower():
-            if href.startswith("http"):
-                return href
-            return "https://www.swissmedic.ch" + href
-    LOG.warning("[swissmedic] no link to the list on %s, trying %s", LISTS_PAGE, FALLBACK_XLSX_URL)
-    return FALLBACK_XLSX_URL
+    for a in BeautifulSoup(html, "html.parser").find_all("a", href=True):
+        if _LIST_NAME in a["href"].lower() and ".xlsx" in a["href"].lower():
+            return urljoin(LISTS_PAGE, a["href"])
+    raise ValueError(f"[swissmedic_drugs] no link to the list on {LISTS_PAGE}")
 
 
-def _parse_date(val) -> str:
-    """Convert openpyxl date/datetime or string to ISO date string."""
-    if val is None:
-        return ""
-    if hasattr(val, "isoformat"):
-        return val.date().isoformat() if hasattr(val, "date") else val.isoformat()
-    return str(val).strip()
+def _german(header: Any) -> str:
+    """The German name is before the first empty line of a bilingual header."""
+    return re.sub(r"-\s+", "-", re.split(r"\n\s*\n", cell(header))[0].strip())
 
 
 def _parse_workbook(ws) -> List[dict]:
     """Parse rows from the Swissmedic XLSX worksheet."""
-    rows_out = []
-    row_idx = 0
-    for row in ws.iter_rows(values_only=True):
-        if row_idx < DATA_START:
-            row_idx += 1
-            continue
-        row_idx += 1
-
-        # Col A: Zulassungs-Nummer, C: Bezeichnung, D: Inhaber, E: Heilmittelcode,
-        # G: Abgabekategorie Arzneimittel, H: Erstzulassungsdatum
-        zulnr = str(row[0]).strip() if row[0] is not None else ""
-        bezeichnung = str(row[2]).strip() if row[2] is not None else ""
-        inhaber = str(row[3]).strip() if row[3] is not None else ""
-        heilmittel = str(row[4]).strip() if row[4] is not None else ""
-        abgabe = str(row[6]).strip() if row[6] is not None else ""
-        erstzul = _parse_date(row[7]) if len(row) > 7 else ""
-
-        if not bezeichnung:
-            continue
-
-        rows_out.append({
-            "zulassungsnummer": zulnr,
-            "bezeichnung": bezeichnung,
-            "zulassungsinhaber": inhaber,
-            "heilmittelcode": heilmittel,
-            "abgabekategorie": abgabe,
-            "erstzulassung": erstzul,
-            "language": "de-CH",
-        })
-    return rows_out
+    header, *rows = ws.iter_rows(min_row=HEADER_ROW, values_only=True)
+    return [{**row, "language": "de-CH"}
+            for row in read_table("swissmedic_drugs", map(_german, header), rows, COLUMNS, pad=True)
+            if row["bezeichnung"]]
 
 
 @register
@@ -127,22 +98,19 @@ class SwissmedicDrugsSource(_HttpMixin, Source):
 
         output_dir = self._output_dir
         output_dir.mkdir(parents=True, exist_ok=True)
-        cache_xlsx = output_dir / "_swissmedic_drugs.xlsx"
 
-        if not cache_xlsx.exists():
+        def download() -> bytes:
             self.throttle.wait()
             r = self.session().get(LISTS_PAGE, timeout=30, verify=False)
             r.raise_for_status()
-            xlsx_url = _find_xlsx_url(r.text)
+            url = _find_xlsx_url(r.text)
 
             self.throttle.wait()
-            r2 = self.session().get(xlsx_url, timeout=120, verify=False, stream=True)
-            r2.raise_for_status()
-            data = b""
-            for chunk in r2.iter_content(65536):
-                data += chunk
-            cache_xlsx.write_bytes(need_zip(self.name, data))
+            r = self.session().get(url, timeout=120, verify=False)
+            r.raise_for_status()
+            return r.content
 
+        cache_xlsx = cached_zip(self.name, output_dir / "_swissmedic_drugs.xlsx", download)
         wb = openpyxl.load_workbook(cache_xlsx, read_only=True, data_only=True)
         ws = wb.active
         rows = _parse_workbook(ws)

@@ -6,11 +6,9 @@ medicine records. Single bulk download + parse, so it is modelled as one
 page: :meth:`fetch` downloads and parses the whole workbook and returns
 ``(all_rows, None)`` on cursor 0.
 
-The workbook has a metadata preamble; the actual column headers begin at the
-first row whose first cell contains substantive column-name text (not
-"Content type:" or blank). All subsequent rows are data. Column names are
-matched by substring against :data:`_COL_MAP` (case-insensitive, first match
-wins) since EMA has changed exact header wording across releases.
+Lines about the report come before the header. Each field is read by the name
+of its column; a header without one of them stops the run. A veterinary
+medicine has its ATCvet code in ``atc_code``.
 
 The original never deduplicated rows, so ``id_field`` is left empty.
 
@@ -26,121 +24,44 @@ Run it::
 from __future__ import annotations
 
 import io
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Iterator
 
 from harvestkit.engine import Page, Source, _HttpMixin, register, run_cli
 
-from pysubstance.harvest._checks import need_rows, need_zip
+from pysubstance.harvest._checks import need_rows, need_zip, read_table
 
 XLSX_URL = (
     "https://www.ema.europa.eu/en/documents/report/"
     "medicines-output-medicines-report_en.xlsx"
 )
 
-# Mapping from possible Excel column header substrings -> schema field names.
-# Matching is case-insensitive, first match wins.
-_COL_MAP = [
-    ("medicine name", "medicine_name"),
-    ("name of medicine", "medicine_name"),
-    ("(inn)", "inn_common_name"),
-    ("common name", "inn_common_name"),
-    ("active substance", "active_substance"),
-    ("product number", "product_number"),
-    ("authorisation status", "authorisation_status"),
-    ("medicine status", "authorisation_status"),
-    ("date of authorisation", "date_of_authorisation"),
-    ("atc code", "atc_code"),
-    ("atc", "atc_code"),
-    ("therapeutic area", "therapeutic_area"),
-    ("indication", "therapeutic_area"),
-    ("generic", "generic"),
-    ("orphan", "orphan"),
-    ("biosimilar", "biosimilar"),
-    ("url", "url"),
-    ("product page", "url"),
-]
-
-# Matched whole: "Refusal of marketing authorisation date" is another column.
-_DATE_COLUMNS = ("marketing authorisation date", "authorisation date")
-
-#: A table without these is not the medicines report.
-_NEEDED = ("medicine_name", "active_substance", "authorisation_status")
-
-_EMPTY_RECORD = {
-    "medicine_name": "",
-    "inn_common_name": "",
-    "active_substance": "",
-    "product_number": "",
-    "authorisation_status": "",
-    "atc_code": "",
-    "therapeutic_area": "",
-    "date_of_authorisation": "",
-    "generic": "",
-    "orphan": "",
-    "biosimilar": "",
-    "url": "",
+COLUMNS = {
+    "medicine_name": ("Name of medicine", "Medicine name"),
+    "inn_common_name": "International non-proprietary name (INN) / common name",
+    "active_substance": "Active substance",
+    "product_number": ("EMA product number", "Product number"),
+    "authorisation_status": ("Medicine status", "Authorisation status"),
+    "atc_code": ("ATC code (human)", "ATC code"),
+    "atcvet_code": "ATCvet code (veterinary)",
+    "therapeutic_area": ("Therapeutic area (MeSH)", "Therapeutic area"),
+    "date_of_authorisation": "Marketing authorisation date",
+    "generic": "Generic",
+    "orphan": ("Orphan medicine", "Orphan"),
+    "biosimilar": "Biosimilar",
+    "url": ("Medicine URL", "URL"),
 }
-
-
-def _map_column(header: str) -> Optional[str]:
-    h = header.lower().strip()
-    if h in _DATE_COLUMNS:
-        return "date_of_authorisation"
-    for keyword, field in _COL_MAP:
-        if keyword in h:
-            return field
-    return None
-
-
-def _cell_value(cell: Any) -> str:
-    v = cell.value
-    if v is None:
-        return ""
-    return str(v).strip()
-
-
-def _is_header_row(row: tuple) -> bool:
-    """Return True if this row looks like a column-header row (not metadata)."""
-    first = row[0].value
-    if first is None:
-        return False
-    s = str(first).strip().lower()
-    if s.startswith("content type") or s.startswith("date") or not s:
-        return False
-    non_empty = sum(1 for c in row if c.value is not None)
-    return non_empty >= 3
 
 
 def _parse_xlsx(xlsx_bytes: bytes) -> Iterator[dict]:
     import openpyxl
 
     wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=True, read_only=True)
-    ws = wb.active
-
-    header_idx: Optional[int] = None
-    col_map: List[Optional[str]] = []
-
-    for row_idx, row in enumerate(ws.iter_rows()):
-        if header_idx is None:
-            if _is_header_row(row):
-                header_idx = row_idx
-                col_map = [_map_column(_cell_value(c)) for c in row]
-                missing = [f for f in _NEEDED if f not in col_map]
-                if missing:
-                    raise ValueError(f"[ema_epar] no column for {missing} in "
-                                     f"{[_cell_value(c) for c in row if c.value is not None]}")
-            continue
-
-        values = [_cell_value(c) for c in row]
-        if not any(values):
-            continue
-        record: Dict[str, str] = dict(_EMPTY_RECORD)
-        for col_i, field in enumerate(col_map):
-            if field and col_i < len(values):
-                if not record.get(field):
-                    record[field] = values[col_i]
-        yield record
-
+    rows = wb.active.iter_rows(values_only=True)
+    # A few lines about the report come before the header.
+    header = next((r for r in rows if sum(c is not None for c in r) > 4), ())
+    for row in read_table("ema_epar", header, rows, COLUMNS, pad=True):
+        veterinary = row.pop("atcvet_code")
+        yield {**row, "atc_code": row["atc_code"] or veterinary}
     wb.close()
 
 

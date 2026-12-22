@@ -29,9 +29,13 @@ import requests
 
 from harvestkit.engine import Page, Source, register, run_cli
 
-from pysubstance.harvest._checks import need_columns, need_rows
+from pysubstance.harvest._checks import need_rows, read_table
 
 CSV_URL = "https://www.geneesmiddeleninformatiebank.nl/metadata.csv"
+
+COLUMNS = {field: field.upper() for field in (
+    "registratienummer", "productnaam", "inschrijvingsdatum", "handelsvergunninghouder",
+    "afleverstatus", "farmaceutischevorm", "atc", "werkzamestoffen")}
 
 
 @register
@@ -65,26 +69,10 @@ class CbgDrugsSource(Source):
         except UnicodeDecodeError:
             text = raw.decode("latin-1")
 
-        reader = csv.DictReader(io.StringIO(text), delimiter="|")
-        rows: List[dict] = []
-        need_columns(self.name, reader.fieldnames, ["REGISTRATIENUMMER", "PRODUCTNAAM", "ATC", "WERKZAMESTOFFEN"])
-        for item in reader:
-            clean = {k.strip().lstrip("﻿"): (v or "").strip() for k, v in item.items() if k}
-            productnaam = clean.get("PRODUCTNAAM", "")
-            if not productnaam:
-                continue
-            rows.append({
-                "registratienummer": clean.get("REGISTRATIENUMMER", ""),
-                "productnaam": productnaam,
-                "inschrijvingsdatum": clean.get("INSCHRIJVINGSDATUM", ""),
-                "handelsvergunninghouder": clean.get("HANDELSVERGUNNINGHOUDER", ""),
-                "afleverstatus": clean.get("AFLEVERSTATUS", ""),
-                "farmaceutischevorm": clean.get("FARMACEUTISCHEVORM", ""),
-                "atc": clean.get("ATC", ""),
-                "werkzamestoffen": clean.get("WERKZAMESTOFFEN", ""),
-                "language": "nl",
-            })
-
+        reader = csv.reader(io.StringIO(text), delimiter="|")
+        rows: List[dict] = [
+            {**row, "language": "nl"}
+            for row in read_table(self.name, next(reader, []), reader, COLUMNS) if row["productnaam"]]
         need_rows(self.name, rows)
         return rows, None
 

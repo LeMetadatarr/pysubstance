@@ -29,56 +29,32 @@ from typing import List
 
 from harvestkit.engine import Page, Source, register, run_cli
 
-from pysubstance.harvest._checks import need_rows, need_zip
+from pysubstance.harvest._checks import cached_zip, need_rows, read_table
 
 XLSX_URL = "https://schedule.pharmac.govt.nz/latest/CPSReporting.xlsx"
 SHEET_NAME = "Community Medicines"
-DATA_START = 3  # 0-indexed first data row
-COLUMNS = ["Chemical", "Presentation", "Brand", "Pharmacode", "NZMT CTPP ID",
-           "Price", "Subsidy", "Alternate", "Per", "Fully subsidised"]
+HEADER_ROW = 3
+COLUMNS = {
+    "chemical": "Chemical",
+    "presentation": "Presentation",
+    "brand": "Brand",
+    "pharmacode": "Pharmacode",
+    "nzmt_ctpp_id": "NZMT CTPP ID",
+    "subsidy": "Subsidy",
+    "fully_subsidised": "Fully subsidised",
+}
 
 
 def _parse_workbook(ws) -> List[dict]:
+    header, *rows = ws.iter_rows(min_row=HEADER_ROW, values_only=True)
     seen: set = set()
     rows_out: List[dict] = []
-    row_idx = 0
-    for row in ws.iter_rows(values_only=True):
-        if row_idx < DATA_START:
-            row_idx += 1
-            if row_idx == DATA_START and [str(c).strip() for c in row[:10]] != COLUMNS:
-                raise ValueError(f"[pharmac_drugs] unknown columns: {row[:10]}")
-            continue
-        row_idx += 1
-
-        # Col A: Chemical, B: Presentation, C: Brand, D: Pharmacode,
-        # E: NZMT CTPP ID, F: Price, G: Subsidy, H: Alternate,
-        # I: Per, J: Fully subsidised
-        chemical = str(row[0]).strip() if row[0] is not None else ""
-        if not chemical or chemical.lower() == "none":
-            continue
-
-        presentation = str(row[1]).strip() if row[1] is not None else ""
-        brand = str(row[2]).strip() if row[2] is not None else ""
-        pharmacode = str(row[3]).strip() if row[3] is not None else ""
-        nzmt_ctpp_id = str(row[4]).strip() if row[4] is not None else ""
-        subsidy = str(row[6]).strip() if len(row) > 6 and row[6] is not None else ""
-        fully_subsidised = str(row[9]).strip() if len(row) > 9 and row[9] is not None else ""
-
-        dedup_key = (chemical, presentation, brand)
-        if dedup_key in seen:
+    for row in read_table("pharmac_drugs", header, rows, COLUMNS, pad=True):
+        dedup_key = (row["chemical"], row["presentation"], row["brand"])
+        if not row["chemical"] or dedup_key in seen:
             continue
         seen.add(dedup_key)
-
-        rows_out.append({
-            "chemical": chemical,
-            "presentation": presentation,
-            "brand": brand,
-            "pharmacode": pharmacode,
-            "nzmt_ctpp_id": nzmt_ctpp_id,
-            "subsidy": subsidy,
-            "fully_subsidised": fully_subsidised,
-            "language": "en-NZ",
-        })
+        rows_out.append({**row, "language": "en-NZ"})
     return rows_out
 
 
@@ -100,20 +76,17 @@ class PharmacDrugsSource(Source):
 
         output_dir = self._output_dir
         output_dir.mkdir(parents=True, exist_ok=True)
-        cache_xlsx = output_dir / "_pharmac_drugs.xlsx"
 
-        if not cache_xlsx.exists():
+        def download() -> bytes:
             s = requests.Session()
             s.headers["User-Agent"] = (
                 "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0"
             )
-            r = s.get(XLSX_URL, timeout=120, stream=True)
+            r = s.get(XLSX_URL, timeout=120)
             r.raise_for_status()
-            data = b""
-            for chunk in r.iter_content(65536):
-                data += chunk
-            cache_xlsx.write_bytes(need_zip(self.name, data))
+            return r.content
 
+        cache_xlsx = cached_zip(self.name, output_dir / "_pharmac_drugs.xlsx", download)
         wb = openpyxl.load_workbook(cache_xlsx, read_only=True, data_only=True)
         if SHEET_NAME not in wb.sheetnames:
             available = wb.sheetnames

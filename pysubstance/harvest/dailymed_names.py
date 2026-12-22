@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Tuple
 
 from harvestkit.engine import PaginatedJSONSource, register, run_cli
 
-from pysubstance.harvest._checks import need_count, need_list
+from pysubstance.harvest._checks import need_count, need_keys, need_list
 
 BASE = "https://dailymed.nlm.nih.gov/dailymed/services/v2"
 PAGE = 100
@@ -70,8 +70,10 @@ class DailyMedNamesSource(PaginatedJSONSource):
         r.raise_for_status()
         return r.json()
 
-    def _check(self, data: dict, page: int) -> Tuple[List[dict], int]:
+    def _check(self, data: dict, page: int, keys: Tuple[str, ...]) -> Tuple[List[dict], int]:
         items = need_list(self.name, data, "data")
+        for item in items:
+            need_keys(self.name, item, keys)
         total_pages = need_count(self.name, data, "metadata.total_pages")
         if not items and (page == 1 or page <= total_pages):
             raise ValueError(f"[{self.name}] page {page} of {total_pages} is empty")
@@ -82,7 +84,8 @@ class DailyMedNamesSource(PaginatedJSONSource):
 
         if stage == "names":
             page = int(cursor.get("page", 1))
-            items, total_pages = self._check(self._get_names_page(page), page)
+            items, total_pages = self._check(
+                self._get_names_page(page), page, ("name_type", "drug_name"))
 
             rows = [
                 {"name_type": d.get("name_type", ""), "drug_name": d.get("drug_name", ""),
@@ -98,7 +101,8 @@ class DailyMedNamesSource(PaginatedJSONSource):
 
         if stage == "spls":
             page = int(cursor.get("page", 1))
-            items, total_pages = self._check(self._get_spls_page(page), page)
+            items, total_pages = self._check(
+                self._get_spls_page(page), page, ("title", "setid", "published_date"))
 
             rows = [
                 {"name_type": "SPL", "drug_name": d.get("title", ""),

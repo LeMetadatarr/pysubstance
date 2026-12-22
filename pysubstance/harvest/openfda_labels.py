@@ -16,9 +16,9 @@ from __future__ import annotations
 from calendar import monthrange
 from typing import Any, Dict, List, Optional
 
-from harvestkit.engine import PartitionedJSONSource, deep_get, register, run_cli
+from harvestkit.engine import Page, PartitionedJSONSource, deep_get, register, run_cli
 
-from pysubstance.harvest._checks import need_count, need_list
+from pysubstance.harvest._checks import need_count, need_keys, need_list, need_seen
 
 
 #: The API refuses a larger ``skip``.
@@ -32,16 +32,16 @@ def _error_code(response) -> str:
         return ""
 
 
-def _first(val) -> str:
-    if isinstance(val, list):
-        return val[0] if val else ""
-    return val or ""
-
-
-def _join(val) -> str:
-    if isinstance(val, list):
-        return " ".join(val)
-    return val or ""
+#: Row field -> the field of the label. Not every label has each one.
+_SECTIONS = {f: f for f in (
+    "indications_and_usage", "warnings", "boxed_warning", "dosage_and_administration",
+    "drug_interactions", "adverse_reactions", "description", "active_ingredient",
+    "inactive_ingredient")}
+#: The first value is kept.
+_FIRST = {f: f for f in ("brand_name", "generic_name", "manufacturer_name", "product_type")}
+_LISTS = {"route": "route", "substance_name": "substance_name", "unii": "unii",
+          "application_number": "application_number", "rxcui": "rxcui", "ndc": "package_ndc",
+          "spl_id": "spl_id"}
 
 
 @register
@@ -94,31 +94,23 @@ class OpenFDALabels(PartitionedJSONSource):
         return data
 
     def map_row(self, r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        openfda = r.get("openfda") or {}
+        """Map a label. A field that the label does not have is null."""
+        need_keys(self.name, r, ["set_id", "id", "effective_time", "openfda"])
+        openfda = r["openfda"]
         return {
-            "set_id": r.get("set_id", ""),
-            "id": r.get("id", ""),
-            "effective_time": r.get("effective_time", ""),
-            "brand_name": _first(openfda.get("brand_name")),
-            "generic_name": _first(openfda.get("generic_name")),
-            "manufacturer_name": _first(openfda.get("manufacturer_name")),
-            "product_type": _first(openfda.get("product_type")),
-            "route": openfda.get("route") or [],
-            "substance_name": openfda.get("substance_name") or [],
-            "application_number": openfda.get("application_number") or [],
-            "rxcui": openfda.get("rxcui") or [],
-            "ndc": openfda.get("package_ndc") or [],
-            "spl_id": openfda.get("spl_id") or [],
-            "indications_and_usage": _join(r.get("indications_and_usage")),
-            "warnings": _join(r.get("warnings")),
-            "boxed_warning": _join(r.get("boxed_warning")),
-            "dosage_and_administration": _join(r.get("dosage_and_administration")),
-            "drug_interactions": _join(r.get("drug_interactions")),
-            "adverse_reactions": _join(r.get("adverse_reactions")),
-            "description": _join(r.get("description")),
-            "active_ingredient": _join(r.get("active_ingredient")),
-            "inactive_ingredient": _join(r.get("inactive_ingredient")),
+            "set_id": r["set_id"],
+            "id": r["id"],
+            "effective_time": r["effective_time"],
+            **{field: (openfda.get(key) or [None])[0] for field, key in _FIRST.items()},
+            **{field: openfda.get(key) for field, key in _LISTS.items()},
+            **{field: " ".join(r[key]) if r.get(key) else None for field, key in _SECTIONS.items()},
         }
+
+    def fetch(self, cursor: Dict[str, int]) -> Page:
+        rows, next_cursor = super().fetch(cursor)
+        if next_cursor is None:
+            need_seen(self, rows, [*_FIRST, *_LISTS, *_SECTIONS])
+        return rows, next_cursor
 
 
 if __name__ == "__main__":

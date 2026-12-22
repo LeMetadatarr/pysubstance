@@ -32,7 +32,7 @@ from typing import Any, Dict, List, Optional
 
 from harvestkit.engine import Source, _HttpMixin, register, run_cli
 
-from pysubstance.harvest._checks import need_list, need_rows
+from pysubstance.harvest._checks import need_keys, need_list, need_rows
 
 BASE = "https://rxnav.nlm.nih.gov/REST"
 TARGET_TTYS = ["IN", "BN", "SCD", "SBD", "SCDC", "SBDC", "GPCK", "BPCK", "MIN", "PIN"]
@@ -81,6 +81,8 @@ class RxNormSource(_HttpMixin, Source):
             data = self._get("allconcepts", tty=tty)
             concepts = need_list(self.name, data, "minConceptGroup.minConcept")
             need_rows(self.name, concepts, f"{tty} concepts")
+            for concept in concepts:
+                need_keys(self.name, concept, ["rxcui", "name", "tty"])
             all_concepts.extend(concepts)
         seen_for_dedup: dict = {}
         for c in all_concepts:
@@ -96,7 +98,9 @@ class RxNormSource(_HttpMixin, Source):
         if not data:  # the API answers {} when the ingredient has no code
             return []
         props = need_list(self.name, data, "propConceptGroup.propConcept")
-        return [p["propValue"] for p in props if p.get("propValue")]
+        for prop in props:
+            need_keys(self.name, prop, ["propValue"])
+        return [p["propValue"] for p in props if p["propValue"]]
 
     def map_row(self, concept: Dict[str, Any], atc: List[str]) -> Dict[str, Any]:
         return {

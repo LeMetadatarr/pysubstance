@@ -40,7 +40,7 @@ from typing import Dict, List, Tuple
 
 from harvestkit.engine import Page, Source, register, run_cli
 
-from pysubstance.harvest._checks import need_rows
+from pysubstance.harvest._checks import need_rows, need_seen
 
 LIST_URL = "https://rest.kegg.jp/list/drug"
 GET_URL = "https://rest.kegg.jp/get/{ids}"
@@ -80,7 +80,7 @@ def _parse_kegg_record(text: str) -> Dict[str, object]:
     """
     kegg_id = ""
     names_lines: List[str] = []
-    formula = ""
+    formula = None
     drug_class: List[str] = []
     current_section = ""
 
@@ -112,7 +112,7 @@ def _parse_kegg_record(text: str) -> Dict[str, object]:
         "kegg_id": kegg_id,
         "names_block": "\n".join(names_lines),
         "formula": formula,
-        "drug_class": [c.rstrip(";").strip() for c in drug_class if c.strip()],
+        "drug_class": [c.rstrip(";").strip() for c in drug_class if c.strip()] or None,
     }
 
 
@@ -197,14 +197,15 @@ class KeggDrugsSource(Source):
 
         records = {r["kegg_id"]: r for r in map(_parse_kegg_record, _split_records(raw))}
         missing = [kid for kid in batch_ids if kid not in records]
+        missing += [kid for kid in batch_ids if kid in records and not records[kid]["names_block"]]
         if missing:
-            raise ValueError(f"[{self.name}] no record for {missing}")
+            raise ValueError(f"[{self.name}] no record, or no name, for {missing}")
 
         rows: List[dict] = []
         for kid in batch_ids:
             parsed = records[kid]
             name_raw = self._kegg_name_raw.get(kid, parsed["names_block"])
-            names, tags = _parse_names(parsed["names_block"] or name_raw)
+            names, tags = _parse_names(parsed["names_block"])
             rows.append({
                 "kegg_id": kid,
                 "names": names,
@@ -215,6 +216,8 @@ class KeggDrugsSource(Source):
             })
 
         next_cursor = offset + BATCH if offset + BATCH < len(ids) else None
+        if next_cursor is None:  # a mixture has no formula, and many drugs have no class
+            need_seen(self, rows, ["formula", "drug_class"])
         return rows, next_cursor
 
 

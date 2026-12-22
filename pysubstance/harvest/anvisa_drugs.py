@@ -30,9 +30,23 @@ import requests
 
 from harvestkit.engine import Page, Source, register, run_cli
 
-from pysubstance.harvest._checks import need_columns, need_rows
+from pysubstance.harvest._checks import need_rows, read_table
 
 CSV_URL = "https://dados.anvisa.gov.br/dados/DADOS_ABERTOS_MEDICAMENTOS.csv"
+
+COLUMNS = {
+    "tipo_produto": "TIPO_PRODUTO",
+    "nome_produto": "NOME_PRODUTO",
+    "data_finalizacao": "DATA_FINALIZACAO_PROCESSO",
+    "categoria_regulatoria": "CATEGORIA_REGULATORIA",
+    "numero_registro": "NUMERO_REGISTRO_PRODUTO",
+    "data_vencimento": "DATA_VENCIMENTO_REGISTRO",
+    "numero_processo": "NUMERO_PROCESSO",
+    "classe_terapeutica": "CLASSE_TERAPEUTICA",
+    "empresa_detentora": "EMPRESA_DETENTORA_REGISTRO",
+    "situacao": "SITUACAO_REGISTRO",
+    "principio_ativo": "PRINCIPIO_ATIVO",
+}
 
 
 @register
@@ -66,25 +80,8 @@ class AnvisaDrugsSource(Source):
         except UnicodeDecodeError:
             text = raw.decode("latin-1")
 
-        reader = csv.DictReader(io.StringIO(text), delimiter=";")
-        rows: List[dict] = []
-        need_columns(self.name, reader.fieldnames, ["NOME_PRODUTO", "NUMERO_REGISTRO_PRODUTO", "SITUACAO_REGISTRO", "PRINCIPIO_ATIVO"])
-        for item in reader:
-            clean = {k.strip().lstrip("﻿"): v.strip().strip('"') for k, v in item.items() if k}
-            rows.append({
-                "tipo_produto": clean.get("TIPO_PRODUTO", ""),
-                "nome_produto": clean.get("NOME_PRODUTO", ""),
-                "data_finalizacao": clean.get("DATA_FINALIZACAO_PROCESSO", ""),
-                "categoria_regulatoria": clean.get("CATEGORIA_REGULATORIA", ""),
-                "numero_registro": clean.get("NUMERO_REGISTRO_PRODUTO", ""),
-                "data_vencimento": clean.get("DATA_VENCIMENTO_REGISTRO", ""),
-                "numero_processo": clean.get("NUMERO_PROCESSO", ""),
-                "classe_terapeutica": clean.get("CLASSE_TERAPEUTICA", ""),
-                "empresa_detentora": clean.get("EMPRESA_DETENTORA_REGISTRO", ""),
-                "situacao": clean.get("SITUACAO_REGISTRO", ""),
-                "principio_ativo": clean.get("PRINCIPIO_ATIVO", ""),
-            })
-
+        reader = csv.reader(io.StringIO(text), delimiter=";")
+        rows: List[dict] = list(read_table(self.name, next(reader, []), reader, COLUMNS))
         need_rows(self.name, rows)
         return rows, None
 

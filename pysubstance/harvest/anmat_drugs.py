@@ -30,7 +30,7 @@ import unicodedata
 
 from harvestkit.engine import Source, register, run_cli
 
-from pysubstance.harvest._checks import need_rows
+from pysubstance.harvest._checks import need_rows, read_table
 
 API_URL = (
     "https://datos.salud.gob.ar/api/3/action/package_search"
@@ -39,13 +39,15 @@ API_URL = (
 
 LOG = logging.getLogger(__name__)
 
-#: The search also finds statistics files. A list of medicines has these.
-_COLUMNS = {"nombre_comercial", "nombre_generico", "laboratorio_titular", "concentracion"}
+#: The search also finds statistics files, which have none of these.
+COLUMNS = {field: field for field in (
+    "nombre_comercial", "nombre_generico", "laboratorio_titular", "concentracion",
+    "forma_farmaceutica", "presentacion", "numero_certificado")}
 
 
 def _column(name: str) -> str:
     """One spelling for "N° CERTIFICADO" and "numero_certificado"."""
-    plain = unicodedata.normalize("NFD", name.strip().lower().replace("n°", "numero"))
+    plain = unicodedata.normalize("NFD", name.replace("\ufeff", "").strip().lower().replace("n°", "numero"))
     return "".join(c for c in plain if not unicodedata.combining(c)).replace(" ", "_")
 
 
@@ -57,19 +59,6 @@ class AnmatDrugsSource(Source):
 
     def initial_cursor(self) -> int:
         return 0
-
-    def map_row(self, clean: dict, csv_url: str) -> dict:
-        return {
-            "nombre_comercial":    clean.get("nombre_comercial", ""),
-            "nombre_generico":     clean.get("nombre_generico", ""),
-            "laboratorio_titular": clean.get("laboratorio_titular", ""),
-            "concentracion":       clean.get("concentracion", ""),
-            "forma_farmaceutica":  clean.get("forma_farmaceutica", ""),
-            "presentacion":        clean.get("presentacion", ""),
-            "numero_certificado":  clean.get("numero_certificado", ""),
-            "language":            "es-AR",
-            "source_url":          csv_url,
-        }
 
     def fetch(self, cursor: int):
         if cursor is None:
@@ -118,23 +107,18 @@ class AnmatDrugsSource(Source):
             first_line = text.split("\n", 1)[0]
             delimiter = ";" if first_line.count(";") >= first_line.count(",") else ","
 
-            reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
-            if not _COLUMNS.issubset(map(_column, reader.fieldnames or [])):
+            reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+            header = [_column(c) for c in next(reader, [])]
+            if not COLUMNS.keys() & set(header):
                 LOG.warning("[anmat] not a list of medicines, skipped: %s", csv_url)
                 continue
-            for item in reader:
-                clean = {_column(k): (v or "").strip() for k, v in item.items() if k}
-
-                dedup_key = (
-                    clean.get("nombre_comercial", "").lower(),
-                    clean.get("nombre_generico", "").lower(),
-                    clean.get("concentracion", "").lower(),
-                )
+            for item in read_table(self.name, header, reader, COLUMNS):
+                dedup_key = tuple(item[f].lower() for f in ("nombre_comercial", "nombre_generico", "concentracion"))
                 if dedup_key in seen:
                     continue
                 seen.add(dedup_key)
 
-                rows_out.append(self.map_row(clean, csv_url))
+                rows_out.append({**item, "language": "es-AR", "source_url": csv_url})
 
         need_rows(self.name, rows_out, "list of medicines")
         return rows_out, None

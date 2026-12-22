@@ -27,12 +27,19 @@ import requests
 
 from harvestkit.engine import Page, Source, register, run_cli
 
-from pysubstance.harvest._checks import need_columns, need_rows
+from pysubstance.harvest._checks import need_rows, read_table
 
 CSV_URL = (
     "https://datos.gob.cl/uploads/recursos/"
     "Productos_farmaceuticos_vigentes_venta_directa.csv"
 )
+
+COLUMNS = {
+    "numero_registro": ("N° Registro", "Nº Registro"),
+    "nombre_producto": "Nombre Producto",
+    "titular": "Razon Social Titular",
+    "condicion_venta": "Condicion Venta",
+}
 
 
 @register
@@ -64,19 +71,9 @@ class IspDrugsSource(Source):
         except UnicodeDecodeError:
             text = raw.decode("latin-1")
 
-        reader = csv.DictReader(io.StringIO(text), delimiter=";")
-        rows: List[dict] = []
-        need_columns(self.name, reader.fieldnames, ["Nombre Producto", "Razon Social Titular", "Condicion Venta"])
-        for item in reader:
-            clean = {k.strip().lstrip("﻿"): v.strip() for k, v in item.items() if k}
-            rows.append({
-                "numero_registro": clean.get("N° Registro", clean.get("Nº Registro", "")),
-                "nombre_producto": clean.get("Nombre Producto", ""),
-                "titular": clean.get("Razon Social Titular", ""),
-                "condicion_venta": clean.get("Condicion Venta", ""),
-                "language": "es-CL",
-            })
-
+        reader = csv.reader(io.StringIO(text), delimiter=";")
+        rows: List[dict] = [{**row, "language": "es-CL"}
+                            for row in read_table(self.name, next(reader, []), reader, COLUMNS)]
         need_rows(self.name, rows)
         return rows, None
 

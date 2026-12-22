@@ -40,7 +40,7 @@ from typing import Any, Dict, List
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 
-from pysubstance.harvest._checks import need_rows
+from pysubstance.harvest._checks import need_rows, need_seen
 
 LOG = logging.getLogger(__name__)
 
@@ -165,6 +165,7 @@ class CodifaDrugsSource(_HttpMixin, Source):
 
         idx = int(cursor)
         if idx >= len(_LETTERS):
+            need_seen(self, [], ["principio_attivo", "classe_terapeutica", "atc", "forma_farmaceutica"])
             return [], None
 
         letter = _LETTERS[idx]

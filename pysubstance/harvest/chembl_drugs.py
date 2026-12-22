@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional
 
 from harvestkit.engine import PaginatedJSONSource, register, run_cli
 
-from pysubstance.harvest._checks import need_count, need_list
+from pysubstance.harvest._checks import need_count, need_keys, need_list
 
 BASE = "https://www.ebi.ac.uk/chembl/api/data/molecule.json"
 PAGE = 100
@@ -50,6 +50,13 @@ _SYN_LANGUAGE = {
     "OTHER": "",
     "RESEARCH_CODE": "",
 }
+
+
+#: The API sends every key in each record, with null for an unknown value.
+_KEYS = ("molecule_chembl_id", "pref_name", "max_phase", "molecule_type", "first_approval",
+         "atc_classifications", "usan_stem", "usan_stem_definition", "oral", "parenteral", "topical",
+         "withdrawn_flag", "black_box_warning", "molecule_structures", "molecule_synonyms",
+         "cross_references")
 
 
 def _syn_language(syn_type: str) -> str:
@@ -108,6 +115,13 @@ class ChemblDrugsSource(PaginatedJSONSource):
         return r.json()
 
     def map_row(self, mol: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        need_keys(self.name, mol, _KEYS)
+        if mol["molecule_structures"]:
+            need_keys(self.name, mol["molecule_structures"], ["standard_inchi", "canonical_smiles"])
+        for synonym in mol["molecule_synonyms"]:
+            need_keys(self.name, synonym, ["synonyms", "syn_type"])
+        for reference in mol["cross_references"]:
+            need_keys(self.name, reference, ["xref_src", "xref_id"])
         structs = mol.get("molecule_structures") or {}
         syns = mol.get("molecule_synonyms") or []
         cross_refs = mol.get("cross_references") or []
