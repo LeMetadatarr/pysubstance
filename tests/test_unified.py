@@ -3,8 +3,10 @@ import json
 import time
 
 import pytest
+from harvestkit.engine import all_sources
 from harvestkit.manifest import why_partial
 
+import pysubstance.harvest  # noqa: F401  registers the sources
 from pysubstance import unified
 
 
@@ -513,7 +515,7 @@ def test_a_damaged_labels_file_does_not_say_that_there_is_no_warning(build, labe
     assert build(chembl_drugs=[chembl("AAA")], openfda_labels=text)["AAA"]["black_box_warning"] is None
 
 
-@pytest.mark.parametrize("checkpoint", ['{"cursor": 100, "total": 1}', '{"size": 0}', '{"cur'])
+@pytest.mark.parametrize("checkpoint", ['{"cursor": 100, "total": 1, "added": 1}', '{"size": 0}', '{"cur'])
 def test_a_cut_harvest_is_used_and_marked(build, tmp_path, capsys, checkpoint):
     (tmp_path / "in").mkdir()
     path = tmp_path / "in" / "chembl_drugs_checkpoint.json"
@@ -522,7 +524,7 @@ def test_a_cut_harvest_is_used_and_marked(build, tmp_path, capsys, checkpoint):
     assert "chembl_drugs: the harvest did not reach its end" in capsys.readouterr().err
     manifest = json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())
     assert (manifest["complete"], manifest["incomplete_sources"]["chembl_drugs"]) == (False, "cut")
-    path.write_text('{"cursor": null, "total": 1, "size": 0}')
+    path.write_text('{"cursor": null, "total": 1, "added": 1, "size": 0}')
     assert "chembl_drugs" not in build()["AAA"]["incomplete_sources"]
 
 
@@ -1035,3 +1037,45 @@ def test_the_manifest_names_a_loss_in_the_words_of_harvestkit(build, tmp_path, f
     manifest = manifest_of(tmp_path)
     assert manifest["sources"]["who_atc"] == {"state": "partial", "reason": reason}
     assert manifest["incomplete_sources"] == {"who_atc": "cut"}
+
+
+def test_a_resumed_harvest_of_an_old_harvestkit_is_not_whole(build, tmp_path, monkeypatch, capsys):
+    """harvestkit up to 0.1.3a1 saved a cursor and a total. Its part number points at
+    another month today, so the resumed harvest skips labels and still ends."""
+    def record(number, substance, boxed=""):
+        fields = ("brand_name", "generic_name", "manufacturer_name", "product_type", "route", "substance_name",
+                  "unii", "application_number", "rxcui", "package_ndc", "spl_id")
+        openfda = {**{f: ["x"] for f in fields}, "substance_name": [substance], "generic_name": [substance]}
+        sections = ("indications_and_usage", "warnings", "dosage_and_administration", "drug_interactions",
+                    "adverse_reactions", "description", "active_ingredient", "inactive_ingredient",
+                    "spl_product_data_elements")
+        return {"set_id": number, "id": number, "effective_time": "20200101", "openfda": openfda,
+                "boxed_warning": [boxed] if boxed else None, **{f: ["x"] for f in sections}}
+
+    source = all_sources()["openfda_labels"]
+    months = {"old": [record("A", "AAA"), record("B", "BBB")],
+              "skipped": [record("W", "FLUOROURACIL", "WARNING")],
+              "resumed": [record("F", "FLUOROURACIL"), record("C", "CCC", "WARNING")]}
+    monkeypatch.setattr(source, "partitions", lambda self: [{"search": name} for name in months])
+
+    def get_json(self, url, params=None):
+        found = months[params["search"]][params["skip"]:]
+        return {"meta": {"results": {"total": len(found)}}, "results": found}
+
+    monkeypatch.setattr(source, "get_json", get_json)
+    harvests = whole(tmp_path, chembl_drugs=REAL_CHEMBL)
+    del harvests["openfda_labels"]
+    folder = tmp_path / "in"
+    old = [source().map_row(r) for r in months["old"]]
+    (folder / "openfda_labels.jsonl").write_text("".join(json.dumps(r) + "\n" for r in old))
+    (folder / "openfda_labels_checkpoint.json").write_text('{"cursor": {"part": 2, "skip": 0}, "total": 2}')
+
+    assert source(delay=0).run(folder) == 4
+    left = json.loads((folder / "openfda_labels_checkpoint.json").read_text())
+    assert (left["cursor"], left["added"], left["total"]) == (None, 2, 4)
+    capsys.readouterr()
+    row = build(**harvests)["FLUOROURACIL"]
+    assert row["black_box_warning"] is None
+    assert row["incomplete_sources"] == {"openfda_labels": "old_checkpoint"}
+    assert manifest_of(tmp_path)["complete"] is False
+    assert "openfda_labels: " in (err := capsys.readouterr().err) and "--refresh" in err
