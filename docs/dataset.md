@@ -130,7 +130,7 @@ A Japanese product (`pmda_drugs`) gives a brand name only, without an id.
 ## Boxed warnings
 
 - `true`: ChEMBL reports a warning, or a label of the substance, or of one of its salts or forms, has one.
-- `false`: `openfda_labels` is not in `incomplete_sources`, at least one label of the substance was found, no label with a boxed warning names the substance (a label of a combination included, and a label that has it in its list of ingredients, also as a salt or metal of one word), and ChEMBL reports none for the substance or another form of it.
+- `false`: `openfda_labels` is not in `incomplete_sources`, at least one label of the substance was found, no label with a boxed warning names the substance (a label of a combination included, and a label that has it in its list of ingredients, also as a salt or metal of one word), and ChEMBL reports none for the substance or another form of it. The value can be `false` also when `chembl_drugs` is in `incomplete_sources`. ChEMBL was then not read, or not fully.
 - `null`: unknown. `openfda_labels` is in `incomplete_sources`, or no label of the substance was found, or a label with a warning can be of this substance but the join is not certain, for example because two substances share the name or because the label gives only a list of ingredients, or ChEMBL reports a warning for another form of the substance. In the last two cases `conflicts` has the warning: the `name` on the label and its `labels` (openFDA `set_id`), or the `name` of the other form. A name from a list of ingredients has at most 10 `labels`. The value is also `null` when the substance is in a combination whose label has a warning. That warning stands in `combinations`, not in `conflicts`.
 
 Never show `null` as "no warning". Many openFDA labels with a boxed warning have no substance name, generic name or UNII: 61% of them in one full harvest. Almost all of these have `spl_product_data_elements`, a text with the brand name and all ingredients. The text does not say which ingredient is active, so a label of this kind never gives `true`, and an inactive ingredient, for example mannitol, is `null` too. A salt or a metal of one word, for example calcium or tromethamine, is also a part of other names. When the word stands in such a text, the row is `null`, but `conflicts` does not show the label.
@@ -143,12 +143,11 @@ The build cannot tell an active ingredient from an excipient in this text. [Issu
 
 A label is joined on `substance_name` and UNII first, then on `generic_name` without the words of salts and dosage forms. When `openfda_labels` is in `incomplete_sources`, for example because it has no checkpoint or has a damaged line, no value is `false`.
 
-A `--refresh` of a labels folder that harvestkit 0.1.5a1 or older wrote keeps the labels that the FDA has removed since then. The build reads them as it reads the other labels.
+A `--refresh` of a labels folder that harvestkit 0.1.5a1 or older wrote keeps the labels that the FDA has removed since then. The build reads them as it reads the other labels. So a value can rest on a label that the FDA has removed.
 
 ## Manifest
 
 The build writes `unified_drugs_manifest.json` beside the dataset, and the same content as `unified_drugs.manifest.json`, the name of earlier versions. Before the build replaces the dataset, it writes both as partial, with the source `unified_drugs` and the reason `stopped`, so a build that was stopped is not complete. They have the number of `rows`, `complete`, `incomplete_sources`, `missing_optional_sources`, `damaged_lines` (for each source, how many lines were skipped and how many had bytes that are not UTF-8), and two counts of labels with a boxed warning that no row shows: `boxed_warning_labels_without_a_name` and `boxed_warning_labels_of_no_row`. They also have `state` and `sources`, in the form that `harvestkit.publish` reads.
-
 
 `complete` is true when `incomplete_sources` is empty. For each of the 20 harvests of this package, the file is then there, no line of it is damaged, and its checkpoint:
 
@@ -167,7 +166,7 @@ harvestkit can push a file to a Hugging Face dataset. It needs the extra `hf`, a
 python -m harvestkit.publish --name unified_drugs --output data --collection drugs-and-substances --dry-run
 ```
 
-A dry run uploads nothing. `harvestkit.publish` reads `unified_drugs_manifest.json`. It pushes a partial build with a warning that names each source and its reason, and the dataset card says that the data is partial. With `--require-complete` it refuses a partial build before any upload. See the [publish page of harvestkit](https://github.com/LeMetadatarr/harvestkit/blob/dev/docs/publish.md).
+A dry run uploads nothing. `harvestkit.publish` reads `unified_drugs_manifest.json`. It pushes a partial build with a warning that names each source and its reason, and the dataset card says that the data is partial. With `--require-complete` it refuses a partial build before any upload. A folder that pysubstance 0.1.11a1 or older built has no such manifest, so `harvestkit.publish` gives no warning and `--require-complete` does not refuse it. Build it again before you publish it. See the [publish page of harvestkit](https://github.com/LeMetadatarr/harvestkit/blob/dev/docs/publish.md).
 
 ---
 [← Prev](sources.md) · [Home](index.md)

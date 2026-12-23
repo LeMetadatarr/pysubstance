@@ -53,11 +53,13 @@ The harvest of `name` writes `name.jsonl`, `name_checkpoint.json` and `name_mani
 
 A harvest stops at a failed request, or at an answer that has another layout than the parser expects. The command ends with an error. The next run continues from the last page that was written. A run of a complete harvest fetches nothing: use `--refresh` to collect again.
 
+Do not resume a harvest that harvestkit 0.1.5a1 or older started. Run it with `--refresh`. A resumed `openfda_labels` harvest can skip years of labels, and an old `grls_drugs` harvest can lack a letter whose request failed.
+
 A harvest with failed items, or with a gap that `--accept-gap` accepted, stays partial. A plain run of it says `already complete` and does not repair it. Only `--refresh` does.
 
 When a `--refresh` lacks rows of the old file, the old file stays as `name.jsonl.kept-1`, or the next free number, with a warning. This holds for each harvester. A harvester without a row id (most of them) also counts a changed row as lost, so most of its refreshes keep a full old copy. A drug that DrugBank removed looks the same as a CSV file that was cut short, so `drugbank_open` keeps the old file then too.
 
-In a folder that harvestkit 0.1.5a1 or older wrote, the [unified build](dataset.md#manifest) names each harvest `old_checkpoint` or `no_checkpoint`. Collect it again with `--refresh`. A harvester with a row id, such as `openfda_labels`, then keeps the old rows that the source no longer gives.
+The [unified build](dataset.md#manifest) names a harvest of harvestkit 0.1.5a1 or older `old_checkpoint`, `no_checkpoint` or, when it did not reach its end, `cut`. Collect it again with `--refresh`. One case is not found: a `grls_drugs` harvest that had stored no row before a later harvestkit resumed it. With `--refresh`, a harvester with a row id, such as `openfda_labels`, keeps the old rows that the source no longer gives.
 
 When a `grls_drugs` run is killed while it writes, the next run records fewer added rows than the file has, and the build names the harvest `old_checkpoint`. Run it with `--refresh`. If that `--refresh` is killed, run `--refresh` again. This run continues the stopped one, so when the build still names `grls_drugs`, run `--refresh` once more.
 

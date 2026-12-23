@@ -63,7 +63,7 @@ def _fault(name: str, cache_dir: Path) -> Optional[str]:
             return "failed"
         if checkpoint.keys() & {"lost", "cut"}:
             return "lost"
-        # harvestkit up to 0.1.3a1 recorded no size and no count of added rows.
+        # harvestkit 0.1.5a1 or older recorded no count of added rows.
         if "size" not in checkpoint or checkpoint.get("added", 0) < checkpoint.get("total", 0):
             return "old_checkpoint"
         return None if (cache_dir / f"{name}.jsonl").stat().st_size >= checkpoint["size"] else "cut"
@@ -676,7 +676,7 @@ _REASONS = {"absent": "not started", "cut": "stopped", "damaged": "damaged",
             "no_checkpoint": "no checkpoint", "old_checkpoint": "old checkpoint",
             "failed": "failed items", "lost": "lost rows"}
 _FAULT_TEXTS = {"no_checkpoint": "no checkpoint, so the file may hold only a part",
-               "old_checkpoint": "harvestkit 0.1.3a1 or older may have left rows out; "
+               "old_checkpoint": "harvestkit 0.1.5a1 or older may have left rows out; "
                                  "harvest it again with --refresh"}
 
 
