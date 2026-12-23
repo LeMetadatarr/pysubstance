@@ -898,3 +898,98 @@ def test_a_build_without_the_files_of_other_packages_is_complete(build, tmp_path
 def test_a_damaged_file_of_another_package_still_counts(build, tmp_path):
     build(tripsit_drugs='{"name": "AAA"}\n{"na')
     assert "tripsit_drugs: damaged" in why_partial("unified_drugs", tmp_path / "out")
+
+
+def checkpoint(folder, name, cursor=None, **fields):
+    folder.mkdir(exist_ok=True)
+    (folder / f"{name}_checkpoint.json").write_text(json.dumps({"cursor": cursor, **fields}))
+
+
+OWN = [n for n in unified.SOURCES if n not in OPTIONAL]
+
+
+def whole(tmp_path, **rows):
+    """The harvests of this package, each at its end. Returns the arguments of the build."""
+    harvests = {n: rows.get(n, []) for n in OWN}
+    for name, lines in harvests.items():
+        checkpoint(tmp_path / "in", name, size=sum(len(json.dumps(r)) + 1 for r in lines))
+    return harvests
+
+
+def manifest_of(tmp_path):
+    return json.loads((tmp_path / "out" / "unified_drugs_manifest.json").read_text())
+
+
+def test_a_folder_with_each_checkpoint_at_its_end_is_complete(build, tmp_path):
+    build(**whole(tmp_path, chembl_drugs=[chembl("AAA")]))
+    assert manifest_of(tmp_path)["complete"] is True
+
+
+def test_empty_files_without_a_checkpoint_are_not_complete(build, tmp_path):
+    build(**{n: [] for n in OWN})
+    manifest = manifest_of(tmp_path)
+    assert manifest["complete"] is False
+    assert manifest["incomplete_sources"] == {n: "no_checkpoint" for n in OWN}
+    assert manifest["sources"]["who_atc"] == {"state": "partial", "reason": "no checkpoint"}
+    assert "who_atc: no checkpoint" in why_partial("unified_drugs", tmp_path / "out")
+
+
+def test_one_harvest_without_its_checkpoint_is_not_complete(build, tmp_path):
+    harvests = whole(tmp_path)
+    (tmp_path / "in" / "who_atc_checkpoint.json").unlink()
+    build(**harvests)
+    assert manifest_of(tmp_path)["incomplete_sources"] == {"who_atc": "no_checkpoint"}
+
+
+@pytest.mark.parametrize("left", [0, 1])
+def test_a_file_that_lacks_recorded_rows_is_not_complete(build, tmp_path, left):
+    rows = [chembl("AAA", 1), chembl("BBB", 2)]
+    harvests = whole(tmp_path, chembl_drugs=rows)
+    build(**{**harvests, "chembl_drugs": rows[:left]})
+    assert manifest_of(tmp_path)["incomplete_sources"] == {"chembl_drugs": "cut"}
+
+
+@pytest.mark.parametrize("loss", [{"failed": {"count": 1, "ids": ["1"]}}, {"lost": 2}, {"cut": ["a"]}])
+@pytest.mark.parametrize("name", ["who_atc", "tripsit_drugs"])
+def test_a_harvest_with_a_loss_is_not_complete(build, tmp_path, loss, name):
+    harvests = whole(tmp_path)
+    checkpoint(tmp_path / "in", name, **loss)
+    build(**{**harvests, name: []})
+    assert manifest_of(tmp_path)["incomplete_sources"] == {name: "cut"}
+
+
+def test_a_file_of_another_package_needs_no_checkpoint(build, tmp_path):
+    build(**whole(tmp_path), tripsit_drugs=[])
+    assert manifest_of(tmp_path)["complete"] is True
+
+
+def test_a_cut_labels_file_gives_unknown_and_never_no_warning(build, tmp_path):
+    labels = [{**x, **PLAIN} for x in REAL_LABELS]
+    harvests = whole(tmp_path, chembl_drugs=REAL_CHEMBL, openfda_labels=labels)
+    name = REAL_CHEMBL[0]["pref_name"]
+    assert build(**harvests)[name]["black_box_warning"] is False
+    assert build(**{**harvests, "openfda_labels": labels[:1]})[name]["black_box_warning"] is None
+
+
+@pytest.mark.parametrize("kill", [1, 2, 3, 4, 5])
+def test_a_killed_build_leaves_no_complete_manifest_beside_new_rows(build, tmp_path, monkeypatch, kill):
+    harvests = whole(tmp_path, chembl_drugs=[chembl("AAA")])
+    build(**harvests)
+    out = tmp_path / "out"
+    old = (out / "unified_drugs.jsonl").read_text()
+    replace, calls = unified.os.replace, []
+
+    def killed(*args):
+        calls.append(args)
+        if len(calls) == kill:
+            raise KeyboardInterrupt
+        replace(*args)
+
+    monkeypatch.setattr(unified.os, "replace", killed)
+    with pytest.raises(KeyboardInterrupt):
+        build(**{**harvests, "chembl_drugs": []})
+    if (out / "unified_drugs.jsonl").read_text() != old:
+        for name in ("unified_drugs_manifest.json", "unified_drugs.manifest.json"):
+            manifest = json.loads((out / name).read_text())
+            assert manifest["complete"] is False, name
+        assert why_partial("unified_drugs", out)
