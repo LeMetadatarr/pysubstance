@@ -344,6 +344,7 @@ SOURCES = {
                     {**r, **{k: v for k, v in (("names", t[1].records()), ("codes", t[2].records())) if k in r}}
                     for r in t[0].records()]}))], ("unii", "R16")),
 }
+SOURCES["fda_ndc"][0][0].needed.remove("PRODUCTID")  # it is not read
 #: The Swissmedic columns "Dosisstärke" are not read.
 SOURCES["swissmedic_drugs"][0][0].needed = [
     c for c in SOURCES["swissmedic_drugs"][0][0].columns if "Dosisstärke" not in c]
@@ -448,6 +449,9 @@ def harvest(make, tmp_path, monkeypatch):
     """The rows of a whole harvest from the given tables."""
     parts = all_sources()["openfda_labels"]().partitions()[-2:]
     monkeypatch.setattr(all_sources()["openfda_labels"], "partitions", lambda self: parts)
+    for path, values in {"grls_drugs._QUERIES": ["а"], "codifa_drugs._LETTERS": ["a"], "fass_drugs.LETTERS": ["a"],
+                         "who_inn.NAME_TYPES": ["INN"], "rxnorm.TARGET_TTYS": ["IN"]}.items():
+        monkeypatch.setattr(f"pysubstance.harvest.{path}", values)
     runs = iter(range(10 ** 6))
 
     def run(name, tables):

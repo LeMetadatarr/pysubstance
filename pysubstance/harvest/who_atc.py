@@ -81,7 +81,7 @@ def _parse_substance_table(html: str, hierarchy: dict) -> List[dict]:
     for table in soup.select("table"):
         lines = [[td.get_text(strip=True) for td in tr.select("td")] for tr in table.select("tr")]
         header, *lines = lines or [[]]
-        if not _DDD_COLUMNS.values() & set(header):
+        if not set(_DDD_COLUMNS.values()) & set(header):
             continue
         return [{**row, **hierarchy} for row in read_table("who_atc", header, lines, _DDD_COLUMNS)
                 if re.fullmatch(r"[A-Z]\d{2}[A-Z]{2}\d{2}", row["atc_code"])]
