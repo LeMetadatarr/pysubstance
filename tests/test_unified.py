@@ -891,7 +891,8 @@ def test_a_build_without_the_files_of_other_packages_is_complete(build, tmp_path
     assert (manifest["complete"], manifest["state"]) == (True, "complete")
     assert manifest["missing_optional_sources"] == list(OPTIONAL)
     assert why_partial("unified_drugs", tmp_path / "out") == ""
-    assert all(name in capsys.readouterr().out for name in OPTIONAL)
+    out = capsys.readouterr().out
+    assert all(name in out for name in OPTIONAL)
 
 
 def test_a_damaged_file_of_another_package_still_counts(build, tmp_path):

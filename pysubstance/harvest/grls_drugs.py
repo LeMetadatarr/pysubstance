@@ -148,8 +148,9 @@ class GrlsDrugsSource(_HttpMixin, Source):
         if idx == 0:  # a few letters are in no name, but "а" is in thousands
             need_rows(self.name, rows, f"drugs for {letter!r}")
         # read from the file, so that a resumed run knows them too
-        seen = set() if self._output_dir is None else {
-            _identity(row) for row in load_jsonl(self.name, self._output_dir)}
+        stored = self._output_dir and self._output_dir / f"{self.name}.jsonl"
+        seen = {_identity(row) for row in load_jsonl(self.name, self._output_dir)} \
+            if stored and stored.exists() else set()
         fresh = []
         for row in rows:
             key = _identity(row)
