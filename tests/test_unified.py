@@ -596,6 +596,17 @@ def test_swiss_product_joins_by_its_atc_code(build):
     ("DIAMORFINE", "N02AA01 - Morphine", {"MORPHINE": ["N02AA01"], "DIAMORPHINE": []}, "DIAMORPHINE"),
     ("MYCOFENOLAATMOFETIL", "L04AA06 - Mycophenolic Acid", {"MYCOPHENOLIC ACID": ["L04AA06"]}, None),
     ("MYCOFENOLAAT NATRIUM", "L04AA06 - Mycophenolic Acid", {"MYCOPHENOLIC ACID": ["L04AA06"]}, "MYCOPHENOLIC ACID"),
+    ("ALMOTRIPTANMALEAAT", "N02CC05 - Almotriptan", {"ALMOTRIPTAN": ["N02CC05"], "ALMOTRIPTAN MALATE": []},
+     "ALMOTRIPTAN"),
+    ("ALMOTRIPTANMALAAT", "N02CC05 - Almotriptan", {"ALMOTRIPTAN": ["N02CC05"], "ALMOTRIPTAN MALATE": []},
+     "ALMOTRIPTAN MALATE"),
+    ("SUNITINIBMALEAAT", "L01EX01 - Sunitinib", {"SUNITINIB MALATE": ["L01EX01"]}, None),
+    # Each salt of the row is one of the product.
+    ("HYDROCORTISONNATRIUMSUCCINAAT", "H02AB09 - Hydrocortisone", {"HYDROCORTISONE SODIUM PHOSPHATE": ["H02AB09"]},
+     None),
+    ("PREDNISOLONNATRIUMSUCCINAAT", "H02AB06 - Prednisolone", {"PREDNISOLONE SODIUM PHOSPHATE": ["H02AB06"]}, None),
+    ("PREDNISOLONNATRIUMFOSFAAT", "H02AB06 - Prednisolone", {"PREDNISOLONE SODIUM PHOSPHATE": ["H02AB06"]},
+     "PREDNISOLONE SODIUM PHOSPHATE"),
     # Some lines of a combination product have one of its substances only.
     ("MOMETASONFUROAAT", "R03AK14 - Indacaterol and mometasone", {"MOMETASONE FUROATE": ["R03AK14"]}, None),
     # A salt in the ATC name, or in the name of the row, is that of the product.
@@ -645,6 +656,8 @@ def test_dutch_product_of_one_substance_joins_no_combination(build):
     ("ETHINYLESTRADIOL", "Estradiol"), ("HYDROCHLOORTHIAZIDE", "Chlorothiazide"), ("THIAMFENICOL", "Thiamine"),
     ("LEVOCETIRIZINE", "Cetirizine"), ("ESOMEPRAZOL", "Omeprazole"), ("DEXIBUPROFEN", "Ibuprofen"),
     ("TENOFOVIRALAFENAMIDE", "Tenofovir disoproxil"), ("DIHYDROCODEINE", "Codeine"),
+    ("ETOFYLLINE", "Theophylline"), ("THEOFYLLINE", "Etofylline"), ("CYSTAMINE", "Cysteamine"),
+    ("CYSTEINE", "Cystine"), ("COLCHICEINE", "Colchicine"), ("ZORUBICINE", "Esorubicin"),
     ("CALCIUMLEVOFOLINAAT", "Calcium folinate"), ("HYDROXYCHLOROQUINE", "Chloroquine"),
 ])
 def test_dutch_product_does_not_join_a_relative_by_a_wrong_code(build, substance, name):
@@ -659,6 +672,9 @@ def test_dutch_product_does_not_join_a_relative_by_a_wrong_code(build, substance
     ("TAPENTADOL 0,5-FOSFAAT", "Tapentadol"), ("PEMETREXEDDINATRIUM", "Pemetrexed"),
     ("CINACALCETHYDROCHLORIDE", "Cinacalcet"), ("MIDAZOLAMMALEAAT", "Midazolam"), ("KALIUMJODIDE", "Potassium Iodide"),
     ("RIVASTIGMINEWATERSTOFTARTRAAT", "Rivastigmine"), ("TRANEXAMINEZUUR", "Tranexamic acid"),
+    ("THEOFYLLINE", "Theophylline"), ("ACETYLCYSTEÏNE", "Acetylcysteine"), ("AMLODIPINEBESILAAT", "Amlodipine"),
+    ("COLECALCIFEROL", "Cholecalciferol"), ("METHYLFENIDAATHYDROCHLORIDE", "Methylphenidate"),
+    ("PROPYLEENGLYCOL", "Propylene glycol"), ("CHLOORHEXIDINEDIGLUCONAAT", "Chlorhexidine"),
     ("FOLIUMZUUR", "Folic acid"), ("ISOSORBIDEDINITRAAT", "Isosorbide Dinitrate"), ("MACROGOL 4000", "Macrogol"),
 ])
 def test_dutch_spelling_and_salts(build, substance, name):
