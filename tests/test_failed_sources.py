@@ -10,6 +10,7 @@ import http.server
 import io
 import json
 import os
+import shutil
 import sys
 import threading
 import zipfile
@@ -890,6 +891,54 @@ def test_a_harvest_that_ends_while_the_saved_file_is_checked_keeps_the_file_of_t
     monkeypatch.setattr(_checks, "_is_whole_zip", check)
     assert _checks.read_zip("x", path, lambda: SECOND, read_text) == [{"text": "second"}]
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {"x.zip": SECOND, "x.zip.old": USER}
+
+
+def test_three_harvests_at_a_time_keep_the_file_of_the_user(tmp_path, monkeypatch):
+    path = tmp_path / "x.zip"
+    path.write_bytes(USER)
+    os.utime(path, (0, 1_700_000_000))
+    third = one_file_zip("third")
+    copystat = shutil.copystat
+
+    def copy_after_another_harvest(src, dst, **kwargs):
+        monkeypatch.setattr(shutil, "copystat", copystat)
+        assert _checks.read_zip("x", path, lambda: FIRST, read_text) == [{"text": "first"}]
+        copystat(src, dst, **kwargs)
+
+    def read_while_two_harvests_run(fh):
+        monkeypatch.setattr(shutil, "copystat", copy_after_another_harvest)
+        assert _checks.read_zip("x", path, lambda: SECOND, read_text) == [{"text": "second"}]
+        return read_text(fh)
+
+    assert _checks.read_zip("x", path, lambda: third, read_while_two_harvests_run) == [{"text": "third"}]
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {"x.zip": third, "x.zip.old": USER}
+    assert (tmp_path / "x.zip.old").stat().st_mtime == 1_700_000_000
+
+
+def test_only_an_old_file_and_another_harvest_that_ends_keep_the_file_of_the_user(tmp_path, monkeypatch, caplog):
+    path, old = tmp_path / "x.zip", tmp_path / "x.zip.old"
+    old.write_bytes(USER)
+    exists = Path.exists
+
+    def look(file, **kwargs):
+        found = exists(file, **kwargs)
+        if file == path:  # the other harvest ends between this look and the next one
+            monkeypatch.setattr(Path, "exists", exists)
+            path.write_bytes(FIRST)
+        return found
+
+    monkeypatch.setattr(Path, "exists", look)
+    assert _checks.read_zip("x", path, lambda: SECOND, read_text) == [{"text": "second"}]
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {"x.zip": SECOND, "x.zip.old": USER}
+    assert caplog.text == ""
+
+
+def test_the_replaced_file_keeps_its_mode(tmp_path):
+    path = tmp_path / "x.zip"
+    path.write_bytes(USER)
+    path.chmod(0o600)
+    _checks.read_zip("x", path, lambda: FIRST, read_text)
+    assert (tmp_path / "x.zip.old").stat().st_mode & 0o777 == 0o600
 
 
 def test_the_replaced_file_keeps_its_date(tmp_path):
