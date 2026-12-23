@@ -14,9 +14,11 @@ downloads and parses everything and returns ``(all_rows, None)``.
 
 Schema per row:
   drug_code, drug_identification_number, brand_name, descriptor, class_name,
-  company_name, number_of_ais, last_update_date, status,
+  company_name, number_of_ais, last_update_date, status, dosage_forms[],
   active_ingredients[]{ingredient_name, ingredient_name_f, strength,
-                        strength_unit, dosage_form}
+                        strength_unit, dosage_unit}
+
+``dosage_unit`` is the unit that the strength refers to (ML, VIAL).
 
 Run it::
 
@@ -26,12 +28,19 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
+import re
 import zipfile
 from collections import defaultdict
-from pathlib import Path
 from typing import Dict, List
 
 from harvestkit.engine import Source, register, run_cli
+
+from pysubstance.harvest._checks import cached_zip, need_forms, need_share, need_zip
+
+LOG = logging.getLogger(__name__)
+
+CACHE_NAME = "_health_canada_allfiles.zip"
 
 # Official bulk extract URLs — try in order
 _ZIP_URLS = [
@@ -45,95 +54,100 @@ _ZIP_URLS = [
 
 _HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0"}
 
-# Column layouts from Health Canada data extract documentation
+# The tables have no header. The columns are those of the read-me page of the
+# extract; the form of the values shows a changed layout.
+_DATE = r"\d\d-[A-Z]{3}-\d{4}"
+_CLASSES = {"Human": "Humain", "Veterinary": "Vétérinaire", "Disinfectant": "Désinfectant",
+            "Radiopharmaceutical": "Radiopharmaceutique"}
+_STATUS_WORDS = (
+    "APPROVED", "MARKETED", "DORMANT", "CANCELLED POST MARKET", "CANCELLED PRE MARKET",
+    "CANCELLED (UNRETURNED ANNUAL)", "CANCELLED (SAFETY ISSUE)", "RESTRICTED ACCESS",
+    "AUTHORIZED BY INTERIM ORDER", "AUTHORIZATION BY INTERIM ORDER EXPIRED",
+    "AUTHORIZATION BY INTERIM ORDER REVOKED",
+)
 _DRUG_COLS = [
-    "drug_code", "product_categorization", "class_e", "drug_identification_number",
+    "drug_code", "product_categorization", "class", "drug_identification_number",
     "brand_name", "descriptor", "pediatric_flag", "accession_number", "number_of_ais",
-    "last_update_date", "ai_group_no", "company_code", "company_name", "company_type",
-    "address_mailing_flag", "suite_number", "street_name", "city_name", "province",
-    "country", "postal_code", "post_office_box",
+    "last_update_date", "ai_group_no", "class_f", "brand_name_f", "descriptor_f",
 ]
+_DRUG_FORMS = {
+    0: r"\d+", 1: r"|.*[A-Z]{2}.*", 2: "|".join(_CLASSES), 3: r"\d{8}", 4: r".+", 6: r"Y|N",
+    7: r"|[A-Z]?\d+", 8: r"\d+", 9: _DATE, 10: r"\d{10}", 11: "|".join(_CLASSES.values()),
+}
 _ING_COLS = [
     "drug_code", "active_ingredient_code", "ingredient", "ingredient_supplied_ind",
     "strength", "strength_unit", "strength_type", "dosage_value", "base", "dosage_unit",
-    "notes", "ingredient_f", "strength_unit_f", "dosage_unit_f", "notes_f",
+    "notes", "ingredient_f", "strength_unit_f", "strength_type_f", "dosage_unit_f",
 ]
-_STATUS_COLS = ["drug_code", "current_status_flag", "status", "history_date", "lot_number"]
+_ING_FORMS = {
+    0: r"\d+", 1: r"\d+", 2: r".*[A-Za-z].*", 3: r"[A-Z]", 4: r"|[<>]?[\d., ]+",
+    5: r".*\D.*", 7: r"|[\d., ]+", 8: r"Y|N", 11: r".+",
+}
+_COMPANY_COLS = [
+    "drug_code", "mfr_code", "company_code", "company_name", "company_type",
+    "address_mailing_flag", "address_billing_flag", "address_notification_flag", "address_other",
+    "suite_number", "street_name", "city_name", "province", "country", "postal_code",
+    "post_office_box", "province_f", "country_f",
+]
+_COMPANY_FORMS = {0: r"\d+", 2: r"\d+", 3: r".*\D.*", 4: r"[A-Z_ ]+", 5: r"|Y|N", 6: r"|Y|N", 7: r"|Y|N"}
+_FORM_COLS = ["drug_code", "pharm_form_code", "pharmaceutical_form", "pharmaceutical_form_f"]
+_FORM_FORMS = {0: r"\d+", 1: r"\d+", 2: r".*[A-Za-z].*"}
+_STATUS_COLS = [
+    "drug_code", "current_status_flag", "status", "history_date", "status_f", "lot_number",
+    "expiration_date",
+]
+_STATUS_FORMS = {0: r"\d+", 1: r"Y|N", 2: "|".join(map(re.escape, _STATUS_WORDS)), 3: _DATE}
 
 
-def _try_download(url: str, zip_path: Path) -> bool:
+def _download_zip() -> bytes:
+    """Return the extract from the first address that has it."""
     import requests
-    try:
-        s = requests.Session()
-        s.headers.update(_HEADERS)
-        with s.get(url, timeout=300, stream=True) as r:
-            if r.status_code != 200:
-                return False
-            ct = r.headers.get("content-type", "")
-            if "html" in ct.lower():
-                return False
-            downloaded = 0
-            tmp = zip_path.with_suffix(".tmp")
-            with open(tmp, "wb") as fh:
-                for chunk in r.iter_content(chunk_size=1024 * 256):
-                    fh.write(chunk)
-                    downloaded += len(chunk)
-            if downloaded < 100_000:
-                tmp.unlink(missing_ok=True)
-                return False
-            tmp.rename(zip_path)
-            return True
-    except Exception:
-        return False
 
+    session = requests.Session()
+    session.headers.update(_HEADERS)
 
-def _download_zip(output_dir: Path) -> Path:
-    zip_path = output_dir / "_health_canada_allfiles.zip"
-    if zip_path.exists() and zip_path.stat().st_size > 1_000_000:
-        return zip_path
+    def get(url: str) -> bytes:
+        r = session.get(url, timeout=300)
+        r.raise_for_status()
+        return need_zip("health_canada_drugs", r.content)
 
     for url in _ZIP_URLS:
-        if _try_download(url, zip_path):
-            return zip_path
+        try:
+            return get(url)
+        except (requests.RequestException, ValueError) as exc:
+            LOG.warning("[health_canada] %s failed: %s", url, exc)
 
-    # Wayback Machine: find the latest snapshot URL then download it
-    import requests
+    # Wayback Machine: find the latest snapshot
     try:
-        cdx = requests.get(
-            "http://web.archive.org/cdx/search/cdx",
-            params={
-                "url": "www.canada.ca/content/dam/hc-sc/documents/services/drug-product-database/allfiles.zip",
-                "output": "json", "limit": 1, "fl": "timestamp,original",
-                "filter": "statuscode:200", "from": "20230101",
-            },
-            timeout=20,
-        ).json()
-        if len(cdx) > 1:
-            ts, orig = cdx[1]
-            wb_url = f"https://web.archive.org/web/{ts}if_/{orig}"
-            if _try_download(wb_url, zip_path):
-                return zip_path
-    except Exception:
-        pass
+        r = session.get("http://web.archive.org/cdx/search/cdx", params={
+            "url": "www.canada.ca/content/dam/hc-sc/documents/services/drug-product-database/allfiles.zip",
+            "output": "json", "limit": -1, "fl": "timestamp,original",
+            "filter": "statuscode:200", "from": "20230101",
+        }, timeout=20)
+        r.raise_for_status()
+        timestamp, original = r.json()[1]
+        data = get(f"https://web.archive.org/web/{timestamp}if_/{original}")
+        LOG.warning("[health_canada] the official site failed; the data is the "
+                    "Wayback Machine copy of %s", timestamp)
+        return data
+    except (requests.RequestException, ValueError, LookupError, TypeError) as exc:
+        LOG.warning("[health_canada] the Wayback Machine failed: %s", exc)
 
     raise RuntimeError(
         "Cannot reach Health Canada DPD. The site may be geo-blocking this IP. "
         "Download allfiles.zip manually from "
         "https://www.canada.ca/en/health-canada/services/drugs-health-products/"
         "drug-products/drug-product-database/read-file-drug-product-database-data-extract.html "
-        f"and place it at {zip_path}"
+        f"and place it in the output folder as {CACHE_NAME}"
     )
 
 
-def _read_tsv(zf: zipfile.ZipFile, name: str) -> List[list]:
-    """Read a quoted-CSV file from the zip (no header row, latin-1 encoded)."""
-    try:
-        with zf.open(name) as f:
-            content = f.read().decode("latin-1")
-        reader = csv.reader(io.StringIO(content))
-        return [row for row in reader if row]
-    except KeyError:
-        return []
+def _read_table(zf: zipfile.ZipFile, name: str, columns: List[str], forms: Dict[int, str]) -> List[Dict[str, str]]:
+    if name not in zf.namelist():
+        raise ValueError(f"[health_canada_drugs] the extract has no {name}")
+    reader = csv.reader(io.StringIO(zf.read(name).decode("utf-8-sig")))
+    rows = need_forms("health_canada_drugs", name, (r for r in reader if r), len(columns), forms)
+    return [dict(zip(columns, row)) for row in rows]
 
 
 @register
@@ -156,61 +170,52 @@ class HealthCanadaDrugsSource(Source):
             output_dir = default_output_dir()
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        zip_path = _download_zip(output_dir)
+        with zipfile.ZipFile(cached_zip(self.name, output_dir / CACHE_NAME, _download_zip)) as zf:
+            drugs = _read_table(zf, "drug.txt", _DRUG_COLS, _DRUG_FORMS)
+            ingredients = _read_table(zf, "ingred.txt", _ING_COLS, _ING_FORMS)
+            companies = _read_table(zf, "comp.txt", _COMPANY_COLS, _COMPANY_FORMS)
+            forms = _read_table(zf, "form.txt", _FORM_COLS, _FORM_FORMS)
+            statuses = _read_table(zf, "status.txt", _STATUS_COLS, _STATUS_FORMS)
+        need_share(self.name, drugs, lambda r: _CLASSES[r["class"]] == r["class_f"], 1, "one class in two languages")
+        need_share(self.name, ingredients, lambda r: r["ingredient"].isupper(), 0.95, "an ingredient in upper case")
+        need_share(self.name, ingredients, lambda r: r["strength_unit"] == r["strength_unit_f"], 0.8,
+                   "one strength unit in two languages")
+        need_share(self.name, ingredients, lambda r: bool(r["dosage_unit"]) == bool(r["dosage_unit_f"]), 0.95,
+                   "a dosage unit in two languages")
 
-        with zipfile.ZipFile(zip_path) as zf:
-            drug_rows = _read_tsv(zf, "drug.txt") or _read_tsv(zf, "bdrug.txt")
-            ing_rows = _read_tsv(zf, "ingred.txt") or _read_tsv(zf, "bingred.txt")
-            status_rows = _read_tsv(zf, "status.txt") or _read_tsv(zf, "bstatus.txt")
-
-        # Build drug_code -> [ingredients] index
         ing_index: Dict[str, List[dict]] = defaultdict(list)
-        for row in ing_rows:
-            if len(row) < len(_ING_COLS):
-                row = row + [""] * (len(_ING_COLS) - len(row))
-            rec = dict(zip(_ING_COLS, row))
-            dc = rec.get("drug_code", "").strip()
-            if dc:
-                ing_index[dc].append({
-                    "ingredient_name": rec.get("ingredient", "").strip(),
-                    "ingredient_name_f": rec.get("ingredient_f", "").strip(),
-                    "strength": rec.get("strength", "").strip(),
-                    "strength_unit": rec.get("strength_unit", "").strip(),
-                    "dosage_form": rec.get("dosage_unit", "").strip(),
-                })
-
-        # Build drug_code -> latest status
-        status_index: Dict[str, str] = {}
-        for row in status_rows:
-            if len(row) < 3:
-                continue
-            dc = row[0].strip()
-            st = row[2].strip() if len(row) > 2 else ""
-            status_index[dc] = st  # last seen = latest (file is sorted by history_date)
-
-        rows: List[dict] = []
-        seen_ids: set = set()
-        for row in drug_rows:
-            if len(row) < len(_DRUG_COLS):
-                row = row + [""] * (len(_DRUG_COLS) - len(row))
-            rec = dict(zip(_DRUG_COLS, row))
-            dc = rec.get("drug_code", "").strip()
-            if not dc or dc in seen_ids:
-                continue
-            seen_ids.add(dc)
-
-            rows.append({
-                "drug_code": dc,
-                "drug_identification_number": rec.get("drug_identification_number", "").strip(),
-                "brand_name": rec.get("brand_name", "").strip(),
-                "descriptor": rec.get("descriptor", "").strip(),
-                "class_name": rec.get("class_e", "").strip(),
-                "company_name": rec.get("company_name", "").strip(),
-                "number_of_ais": rec.get("number_of_ais", "").strip(),
-                "last_update_date": rec.get("last_update_date", "").strip(),
-                "status": status_index.get(dc, ""),
-                "active_ingredients": ing_index.get(dc, []),
+        for row in ingredients:
+            ing_index[row["drug_code"]].append({
+                "ingredient_name": row["ingredient"],
+                "ingredient_name_f": row["ingredient_f"],
+                "strength": row["strength"],
+                "strength_unit": row["strength_unit"],
+                "dosage_unit": row["dosage_unit"],
             })
+        need_share(self.name, drugs, lambda r: int(r["number_of_ais"]) == len(ing_index[r["drug_code"]]), 0.99,
+                   "as many ingredients as they announce")
+        owner = {r["drug_code"]: r["company_name"] for r in companies if r["company_type"].replace("_", " ") == "DIN OWNER"}
+        status = {r["drug_code"]: r["status"] for r in statuses if r["current_status_flag"] == "Y"}
+        need_share(self.name, forms, lambda r: r["pharmaceutical_form"].isupper(), 0.95, "a form in upper case")
+        form_index: Dict[str, List[str]] = defaultdict(list)
+        for row in forms:
+            form_index[row["drug_code"]].append(row["pharmaceutical_form"])
+        for what, index in (("a DIN owner", owner), ("a current status", status), ("a form", form_index)):
+            need_share(self.name, drugs, lambda r: r["drug_code"] in index, 0.99, what)
+
+        rows = [{
+            "drug_code": row["drug_code"],
+            "drug_identification_number": row["drug_identification_number"],
+            "brand_name": row["brand_name"],
+            "descriptor": row["descriptor"],
+            "class_name": row["class"],
+            "company_name": owner.get(row["drug_code"]),
+            "number_of_ais": row["number_of_ais"],
+            "last_update_date": row["last_update_date"],
+            "status": status.get(row["drug_code"]),
+            "dosage_forms": form_index.get(row["drug_code"], []),
+            "active_ingredients": ing_index[row["drug_code"]],
+        } for row in drugs]
 
         return rows, None
 

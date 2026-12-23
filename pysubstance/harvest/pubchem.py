@@ -20,7 +20,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from harvestkit.engine import PaginatedJSONSource, register, run_cli
+from harvestkit.engine import PaginatedJSONSource, deep_get, register, run_cli
+
+from pysubstance.harvest._checks import need_count, need_keys, need_list, need_rows, need_seen
 
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 PUG = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
@@ -31,6 +33,10 @@ _PROPERTIES = ",".join([
     "IUPACName", "MolecularFormula", "MolecularWeight",
     "CanonicalSMILES", "InChI", "InChIKey", "Charge", "XLogP", "ExactMass",
 ])
+
+#: Not every compound has an ``IUPACName`` or an ``XLogP``.
+_KEYS = ("CID", "MolecularFormula", "MolecularWeight", "ConnectivitySMILES", "InChI", "InChIKey",
+         "Charge", "ExactMass")
 
 
 @register
@@ -67,57 +73,51 @@ class PubChemCompoundsSource(PaginatedJSONSource):
         return r.json()
 
     def _search_cids(self, retstart: int, retmax: int = SEARCH_PAGE_SIZE) -> List[int]:
-        try:
-            data = self._get(f"{EUTILS}/esearch.fcgi",
-                             db="pccompound", term="0:999999999[CID]",
-                             retmax=retmax, retstart=retstart, retmode="json")
-            ids = data.get("esearchresult", {}).get("idlist", [])
-            return [int(x) for x in ids]
-        except Exception:
-            return []
+        data = self._get(f"{EUTILS}/esearch.fcgi",
+                         db="pccompound", term="0:999999999[CID]",
+                         retmax=retmax, retstart=retstart, retmode="json")
+        return [int(x) for x in need_list(self.name, data, "esearchresult.idlist")]
 
     def _total_cids(self) -> int:
         if self._total_cids_cache is not None:
             return self._total_cids_cache
-        try:
-            data = self._get(f"{EUTILS}/esearch.fcgi",
-                             db="pccompound", term="0:999999999[CID]", retmax=0, retmode="json")
-            total = int(data.get("esearchresult", {}).get("count", 0))
-        except Exception:
-            total = 0
-        self._total_cids_cache = total
-        return total
+        data = self._get(f"{EUTILS}/esearch.fcgi",
+                         db="pccompound", term="0:999999999[CID]", retmax=0, retmode="json")
+        self._total_cids_cache = need_count(self.name, data, "esearchresult.count")
+        return self._total_cids_cache
 
     def _fetch_properties(self, cids: List[int]) -> dict:
-        try:
-            cid_str = ",".join(map(str, cids))
-            data = self._get(f"{PUG}/compound/cid/{cid_str}/property/{_PROPERTIES}/JSON")
-            return {
-                str(p["CID"]): p
-                for p in data.get("PropertyTable", {}).get("Properties", [])
-            }
-        except Exception:
-            return {}
+        cid_str = ",".join(map(str, cids))
+        data = self._get(f"{PUG}/compound/cid/{cid_str}/property/{_PROPERTIES}/JSON")
+        records = need_list(self.name, data, "PropertyTable.Properties")
+        for record in records:
+            need_keys(self.name, record, _KEYS)
+        props = {str(p["CID"]): p for p in records}
+        missing = [c for c in cids if str(c) not in props]
+        if missing:
+            raise ValueError(f"[{self.name}] no properties for {len(missing)} compounds: {missing[:10]}")
+        return props
 
     def _fetch_synonyms(self, cids: List[int]) -> dict:
-        try:
-            cid_str = ",".join(map(str, cids))
-            data = self._get(f"{PUG}/compound/cid/{cid_str}/synonyms/JSON")
-            result = {}
-            for item in data.get("InformationList", {}).get("Information", []):
-                cid = str(item.get("CID", ""))
-                result[cid] = item.get("Synonym", [])[:20]
-            return result
-        except Exception:
-            return {}
+        cid_str = ",".join(map(str, cids))
+        self.throttle.wait()
+        r = self.session().get(f"{PUG}/compound/cid/{cid_str}/synonyms/JSON", timeout=30)
+        if r.status_code == 404 and deep_get(r.json(), "Fault.Code") == "PUGREST.NotFound":
+            return {}  # none of these compounds has a synonym
+        r.raise_for_status()
+        items = need_list(self.name, r.json(), "InformationList.Information")
+        for item in items:
+            need_keys(self.name, item, ["CID"])
+        return {str(item["CID"]): item.get("Synonym", [])[:20] for item in items}
 
     def map_row(self, cid: int, props: dict, syns: List[str]) -> Dict[str, Any]:
         return {
             "cid": cid,
-            "iupac_name": props.get("IUPACName", ""),
+            "iupac_name": props.get("IUPACName"),
             "molecular_formula": props.get("MolecularFormula", ""),
             "molecular_weight": props.get("MolecularWeight"),
-            "canonical_smiles": props.get("CanonicalSMILES", ""),
+            # PubChem answers a request for CanonicalSMILES under its new name.
+            "canonical_smiles": props.get("ConnectivitySMILES", ""),
             "inchi": props.get("InChI", ""),
             "inchikey": props.get("InChIKey", ""),
             "charge": props.get("Charge"),
@@ -134,8 +134,7 @@ class PubChemCompoundsSource(PaginatedJSONSource):
             return [], None
 
         batch_cids = self._search_cids(retstart, SEARCH_PAGE_SIZE)
-        if not batch_cids:
-            return [], None
+        need_rows(self.name, batch_cids, f"compounds at {retstart} of {total_cids}")
 
         already = getattr(self, "_seen", set()) or set()
         new_cids = [c for c in batch_cids if str(c) not in already]
@@ -152,6 +151,8 @@ class PubChemCompoundsSource(PaginatedJSONSource):
 
         next_retstart = retstart + len(batch_cids)
         next_cursor = None if next_retstart >= total_cids else next_retstart
+        if next_cursor is None:
+            need_seen(self, rows, ["iupac_name", "xlogp", "synonyms"])
         return rows, next_cursor
 
 

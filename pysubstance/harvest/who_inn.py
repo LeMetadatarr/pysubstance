@@ -23,9 +23,11 @@ Run it::
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from harvestkit.engine import PaginatedJSONSource, register, run_cli
+
+from pysubstance.harvest._checks import need_count, need_keys, need_list, need_seen
 
 BASE = "https://drugs.ncats.io/api/v1/substances"
 PAGE = 100
@@ -67,20 +69,23 @@ class WhoInnSource(PaginatedJSONSource):
             "view": "full",
         }
         r = self.session().get(BASE, params=params, timeout=45)
-        if r.status_code in (404, 500, 502, 503):
-            return {}
         r.raise_for_status()
         return r.json()
 
     def map_row(self, sub: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        need_keys(self.name, sub, ["names", "substanceClass", "status"])
+        for name in sub["names"] or []:
+            need_keys(self.name, name, ["name", "type"])
+        for code in sub.get("codes") or []:
+            need_keys(self.name, code, ["code", "codeSystem"])
         return {
-            "unii": sub.get("_approvalIDDisplay", "") or sub.get("approvalID", ""),
-            "preferred_name": sub.get("_name", "") or sub.get("preferredName", ""),
+            "unii": sub.get("_approvalIDDisplay") or sub.get("approvalID"),
+            "preferred_name": sub.get("_name") or sub.get("preferredName"),
             "names": [
                 {
                     "name": n.get("name", ""),
                     "name_type": n.get("type", ""),
-                    "language": n.get("languages", [""])[0] if n.get("languages") else "",
+                    "language": (n.get("languages") or [None])[0],
                 }
                 for n in (sub.get("names") or []) if n.get("name")
             ],
@@ -97,24 +102,27 @@ class WhoInnSource(PaginatedJSONSource):
         skip = int(cursor.get("skip", 0))
 
         if type_idx >= len(NAME_TYPES):
+            need_seen(self, [], ["unii", "preferred_name", "codes", "substance_class", "status"])
             return [], None
         name_type = NAME_TYPES[type_idx]
 
         data = self._get_page(skip, name_type)
-        items = (data.get("content") or []) if data else []
+        items = need_list(self.name, data, "content")
+        page_total = need_count(self.name, data, "total")
 
-        if not data or not items:
+        if not items:
+            if skip < page_total:
+                raise ValueError(f"[{self.name}] an empty page at {skip} of {page_total} {name_type} names")
             next_type = type_idx + 1
-            next_cursor = {"type_idx": next_type, "skip": 0} if next_type < len(NAME_TYPES) else None
+            next_cursor = {"type_idx": next_type, "skip": 0}
             return [], next_cursor
 
         rows = [self.map_row(sub) for sub in items]
 
         new_skip = skip + len(items)
-        page_total = data.get("total", 0)
         if new_skip >= page_total:
             next_type = type_idx + 1
-            next_cursor = {"type_idx": next_type, "skip": 0} if next_type < len(NAME_TYPES) else None
+            next_cursor = {"type_idx": next_type, "skip": 0}
         else:
             next_cursor = {"type_idx": type_idx, "skip": new_skip}
         return rows, next_cursor

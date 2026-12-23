@@ -20,33 +20,31 @@ Run it::
 """
 from __future__ import annotations
 
-from typing import Any, List
+from typing import List
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
+
+from pysubstance.harvest._checks import need_rows, need_zip, read_table
 
 LISTING_URL = "https://www.titck.gov.tr/dinamikmodul/43"
 
 
+COLUMNS = {
+    "ilac_adi": "İlaç Adı",
+    "barkod": "Barkod",
+    "atc_kodu": "ATC Kodu",
+    "atc_adi": "ATC Adı",
+    "firma_adi": "Firma Adı",
+    "recete_turu": "Reçete Türü",
+    "durumu": "Durumu",
+}
+
+
 def _parse_workbook(ws) -> List[dict]:
     """Parse rows from the TITCK XLSX worksheet (header row 3, data from row 4)."""
-    rows_out = []
-    for row in ws.iter_rows(min_row=4, values_only=True):
-        if not any(row):
-            continue
-        durumu = str(row[6]).strip() if row[6] is not None else ""
-        if durumu != "Aktif":
-            continue
-        rows_out.append({
-            "ilac_adi":    str(row[0]).strip() if row[0] is not None else "",
-            "barkod":      str(row[1]).strip() if row[1] is not None else "",
-            "atc_kodu":    str(row[2]).strip() if row[2] is not None else "",
-            "atc_adi":     str(row[3]).strip() if row[3] is not None else "",
-            "firma_adi":   str(row[4]).strip() if row[4] is not None else "",
-            "recete_turu": str(row[5]).strip() if row[5] is not None else "",
-            "durumu":      durumu,
-            "language":    "tr",
-        })
-    return rows_out
+    header, *rows = ws.iter_rows(min_row=3, values_only=True)
+    return [{**row, "language": "tr"}
+            for row in read_table("titck_drugs", header, rows, COLUMNS, pad=True) if row["durumu"] == "Aktif"]
 
 
 @register
@@ -95,11 +93,12 @@ class TitckDrugsSource(_HttpMixin, Source):
         r2 = self.session().get(href, timeout=120, verify=False)
         r2.raise_for_status()
 
-        wb = openpyxl.load_workbook(io.BytesIO(r2.content), read_only=True, data_only=True)
+        wb = openpyxl.load_workbook(io.BytesIO(need_zip(self.name, r2.content)), read_only=True, data_only=True)
         ws = wb.active
         rows = _parse_workbook(ws)
         wb.close()
 
+        need_rows(self.name, rows)
         return rows, None
 
 
