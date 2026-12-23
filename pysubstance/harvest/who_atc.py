@@ -168,6 +168,7 @@ class WhoAtcSource(_HttpMixin, Source):
         all_rows: List[dict] = []
         for batch in self._walk_atc():
             all_rows.extend(batch)
+        need_rows(self.name, all_rows, "substances")
         return all_rows, None
 
 

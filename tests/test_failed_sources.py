@@ -1,7 +1,8 @@
 """Every source against a good answer and against answers that must stop the run.
 
-The bodies are cut from the live answers of the sources or keep their shape.
-Nothing reaches the network.
+Each body is short and has the layout of its source. The layouts of GRLS, DrugBank,
+who_inn, KEGG and Codifa are invented; those of the other sources come from real
+answers. Nothing reaches the network.
 """
 import csv
 import io
@@ -265,15 +266,17 @@ SOURCES = {
               ["92506", "23935", "AVOBENZONE", "I", "2.5", "%", "", "100", "Y", "VIAL", "",
                "Avobenzone (fr)", "%", "", "Fiole"], needed=[0, 2, 4, 5, 9, 11], header=False),
         Table(range(18),
-              *[[code, "ATL07", "3659", name, "DIN OWNER", "Y", "Y", "Y", "N", "", "9600 BOUL.", "MONTREAL",
+              *[[code, "ATL07", "3659", name, "DIN_OWNER", "Y", "Y", "Y", "N", "", "9600 BOUL.", "MONTREAL",
                  "QUEBEC", "CANADA", "H1J 3B6", "", "QUÉBEC", "CANADA"]
                 for code, name in (("10000", "PFIZER INC"), ("92506", "COOLA LLC"))], needed=[0, 3, 4], header=False),
         Table(range(7),
               ["10000", "Y", "CANCELLED POST MARKET", "02-JAN-2020", "ANNULÉ", "1234", "31-DEC-2019"],
               ["10000", "N", "MARKETED", "01-JAN-1990", "COMMERCIALISÉ", "", ""],
-              ["92506", "Y", "MARKETED", "01-JAN-2001", "COMMERCIALISÉ", "", ""], needed=[0, 1, 2], header=False)],
+              ["92506", "Y", "MARKETED", "01-JAN-2001", "COMMERCIALISÉ", "", ""], needed=[0, 1, 2], header=False),
+        Table(range(4), ["10000", "134", "SOLUTION", "Solution"], ["92506", "42", "LOTION", "Lotion"],
+              ["92506", "14", "CREAM", "Crème"], needed=[0, 2], header=False)],
         [("canada.ca", lambda t: zipped(drug=t[0].text(","), ingred=t[1].text(","), comp=t[2].text(","),
-                                        status=t[3].text(",")))],
+                                        status=t[3].text(","), form=t[4].text(",")))],
         ("status", "CANCELLED POST MARKET")),
     "isp_drugs": ([Table(["N° Registro", "Nombre Producto", "Razon Social Titular", "Condicion Venta"],
                          ["B-1", "FLUAD", "NOVARTIS", "Directa"])],
@@ -584,8 +587,30 @@ def test_codifa_drug_without_detail_page_keeps_its_name(make):
 
 def test_atc_group_without_children(make):
     empty = '<a href="./?code=A01A">STOMATOLOGICAL PREPARATIONS</a><a href="./?code=A01">x</a>'
+    groups = '<a href="./?code=A01A">STOMATOLOGICAL PREPARATIONS</a><a href="./?code=A01B">EMPTY</a><a href="./?code=A01">x</a>'
+    leaf = empty.replace("A01A", "A01B")
+    routes = SOURCES["who_atc"][1]
+    src, _ = make("who_atc", [("code=A01B", leaf), *routes[:2], ("code=A01", groups), *routes[3:]])
+    assert [r["atc_code"] for r in src.fetch(0)[0]] == ["A01AA01"]
+
+
+def test_atc_tree_without_a_substance_stops(make):
+    empty = '<a href="./?code=A01A">STOMATOLOGICAL PREPARATIONS</a><a href="./?code=A01">x</a>'
     src, _ = make("who_atc", [("code=A01A", empty), *SOURCES["who_atc"][1][2:]])
-    assert src.fetch(0) == ([], None)
+    with pytest.raises(ValueError, match="no substances"):
+        src.fetch(0)
+
+
+@pytest.mark.parametrize("company_type", ["DIN_OWNER", "DIN OWNER"])
+def test_health_canada_owner_unit_and_forms(make, company_type):
+    """Both spellings of the company type occur in the extracts."""
+    tables = list(SOURCES["health_canada_drugs"][0])
+    tables[2] = Table(range(18), *[[*row[:4], company_type, *row[5:]] for row in tables[2].rows], header=False)
+    src, _ = make("health_canada_drugs", tables=tables)
+    first, second = src.fetch(0)[0]
+    assert (first["company_name"], first["dosage_forms"]) == ("PFIZER INC", ["SOLUTION"])
+    assert (second["company_name"], second["dosage_forms"]) == ("COOLA LLC", ["LOTION", "CREAM"])
+    assert second["active_ingredients"][0]["dosage_unit"] == "VIAL"
 
 
 def test_chembl_flag_that_is_null_is_unknown():

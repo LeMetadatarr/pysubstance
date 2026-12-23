@@ -14,9 +14,11 @@ downloads and parses everything and returns ``(all_rows, None)``.
 
 Schema per row:
   drug_code, drug_identification_number, brand_name, descriptor, class_name,
-  company_name, number_of_ais, last_update_date, status,
+  company_name, number_of_ais, last_update_date, status, dosage_forms[],
   active_ingredients[]{ingredient_name, ingredient_name_f, strength,
-                        strength_unit, dosage_form}
+                        strength_unit, dosage_unit}
+
+``dosage_unit`` is the unit that the strength refers to (ML, VIAL).
 
 Run it::
 
@@ -87,7 +89,9 @@ _COMPANY_COLS = [
     "suite_number", "street_name", "city_name", "province", "country", "postal_code",
     "post_office_box", "province_f", "country_f",
 ]
-_COMPANY_FORMS = {0: r"\d+", 2: r"\d+", 3: r".*\D.*", 4: r"[A-Z ]+", 5: r"|Y|N", 6: r"|Y|N", 7: r"|Y|N"}
+_COMPANY_FORMS = {0: r"\d+", 2: r"\d+", 3: r".*\D.*", 4: r"[A-Z_ ]+", 5: r"|Y|N", 6: r"|Y|N", 7: r"|Y|N"}
+_FORM_COLS = ["drug_code", "pharm_form_code", "pharmaceutical_form", "pharmaceutical_form_f"]
+_FORM_FORMS = {0: r"\d+", 1: r"\d+", 2: r".*[A-Za-z].*"}
 _STATUS_COLS = [
     "drug_code", "current_status_flag", "status", "history_date", "status_f", "lot_number",
     "expiration_date",
@@ -170,6 +174,7 @@ class HealthCanadaDrugsSource(Source):
             drugs = _read_table(zf, "drug.txt", _DRUG_COLS, _DRUG_FORMS)
             ingredients = _read_table(zf, "ingred.txt", _ING_COLS, _ING_FORMS)
             companies = _read_table(zf, "comp.txt", _COMPANY_COLS, _COMPANY_FORMS)
+            forms = _read_table(zf, "form.txt", _FORM_COLS, _FORM_FORMS)
             statuses = _read_table(zf, "status.txt", _STATUS_COLS, _STATUS_FORMS)
         need_share(self.name, drugs, lambda r: _CLASSES[r["class"]] == r["class_f"], 1, "one class in two languages")
         need_share(self.name, ingredients, lambda r: r["ingredient"].isupper(), 0.95, "an ingredient in upper case")
@@ -185,13 +190,17 @@ class HealthCanadaDrugsSource(Source):
                 "ingredient_name_f": row["ingredient_f"],
                 "strength": row["strength"],
                 "strength_unit": row["strength_unit"],
-                "dosage_form": row["dosage_unit"],
+                "dosage_unit": row["dosage_unit"],
             })
         need_share(self.name, drugs, lambda r: int(r["number_of_ais"]) == len(ing_index[r["drug_code"]]), 0.99,
                    "as many ingredients as they announce")
-        owner = {r["drug_code"]: r["company_name"] for r in companies if r["company_type"] == "DIN OWNER"}
+        owner = {r["drug_code"]: r["company_name"] for r in companies if r["company_type"].replace("_", " ") == "DIN OWNER"}
         status = {r["drug_code"]: r["status"] for r in statuses if r["current_status_flag"] == "Y"}
-        for what, index in (("a DIN owner", owner), ("a current status", status)):
+        need_share(self.name, forms, lambda r: r["pharmaceutical_form"].isupper(), 0.95, "a form in upper case")
+        form_index: Dict[str, List[str]] = defaultdict(list)
+        for row in forms:
+            form_index[row["drug_code"]].append(row["pharmaceutical_form"])
+        for what, index in (("a DIN owner", owner), ("a current status", status), ("a form", form_index)):
             need_share(self.name, drugs, lambda r: r["drug_code"] in index, 0.99, what)
 
         rows = [{
@@ -204,6 +213,7 @@ class HealthCanadaDrugsSource(Source):
             "number_of_ais": row["number_of_ais"],
             "last_update_date": row["last_update_date"],
             "status": status.get(row["drug_code"]),
+            "dosage_forms": form_index.get(row["drug_code"], []),
             "active_ingredients": ing_index[row["drug_code"]],
         } for row in drugs]
 
