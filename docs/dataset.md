@@ -36,7 +36,8 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 | `max_phase` | integer or null | ChEMBL clinical development phase. |
 | `molecule_type` | string or null | ChEMBL molecule type. |
 | `first_approval` | integer or null | First approval year when known. |
-| `withdrawn` | boolean | Whether ChEMBL marks the drug as withdrawn. |
+| `withdrawn` | boolean or null | Whether ChEMBL marks the drug as withdrawn. Null means that no source tells. |
+| `black_box_warning` | boolean or null | Whether the drug has a boxed warning, from ChEMBL and the openFDA labels. See [Boxed warnings](#boxed-warnings). |
 | `usan_stem` | string or null | USAN stem when available. |
 | `molecular_formula` | string or null | Molecular formula from KEGG or ChEMBL. |
 | `smiles` | string or null | Canonical SMILES. |
@@ -44,10 +45,28 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 | `synonyms` | list of strings | Substance synonyms. |
 | `brand_names` | list of strings | Brand names from national registries and FDA sources. |
 | `country_ids` | object | Mapping from country code to lists of local registration identifiers. |
+| `country_status` | object | Country code, then registration identifier, then the list of statuses that the registry gives. |
+| `combinations` | list of objects | Products and labels that have this substance and others: `source`, `country`, `brand`, `id`, `status`, `substances`, and `boxed_warning` when the label has one. |
 | `ipa` | object | Mapping from language code to IPA pronunciations when available. |
 | `arpabet` | string or null | ARPABET pronunciation when available. |
 | `categories` | list of strings | Psychoactive or therapeutic categories. |
 | `tripsit_summary` | string or null | Harm-reduction summary when available. |
+| `conflicts` | object | Field name to the list of values that the sources do not agree on. Each item has `source` and `value`. |
+| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end) or `absent` (no file). Empty when the build had every source. |
+
+A combination product gives no brand name, identifier or warning to its single substances. It stands only in `combinations`.
+
+#### Boxed warnings
+
+- `true`: ChEMBL reports a warning, or a label of the substance, or of one of its salts or forms, has one.
+- `false`: ChEMBL reports no warning, and no label that was read contradicts it.
+- `null`: no source tells, or a label with a warning can be of this substance but the join is not certain. The label then stands in `conflicts`, with its `name` and its `labels` (openFDA `set_id`).
+
+A label is joined on `substance_name` and UNII first, then on `generic_name` without the words of salts and dosage forms. When `openfda_labels` is in `incomplete_sources`, `false` tells only what ChEMBL reports.
+
+### `unified_drugs.manifest.json`
+
+The build writes this file beside the dataset. It has the number of `rows`, `complete` (boolean), `incomplete_sources`, and two counts of labels with a boxed warning that no row shows: `boxed_warning_labels_without_a_name` and `boxed_warning_labels_of_no_row`.
 
 ## How to generate it
 
@@ -65,6 +84,8 @@ pysubstance-harvest openfda_labels --output ~/.cache/metadatarr/scrapers/
 # then fold all harvested JSONL files into one unified dataset
 python -m pysubstance.unified --output ~/.cache/metadatarr/scrapers/
 ```
+
+`--input` names another folder for the harvested files. The build stops when a harvest did not reach its end. `--allow-partial` accepts it, and the rows and the manifest then name the cut source.
 
 The individual harvests are resumable. You can stop any harvester with Ctrl-C and rerun the same command to continue from the last checkpoint.
 

@@ -60,6 +60,107 @@ def test_label_of_a_combination_warns_about_no_single_substance(build):
     assert [rows[n]["black_box_warning"] for n in ("AAA", "BBB")] == [None, None]
 
 
+def label(*substances, generic="", number="L1", **fields):
+    return {"set_id": number, "substance_name": list(substances) or None, "generic_name": generic,
+            "boxed_warning": "WARNING", **fields}
+
+
+SAFE = {"black_box_warning": 0}
+
+
+@pytest.mark.parametrize("found", [
+    label("OXYCODONE HYDROCHLORIDE"),
+    label(generic="OXYCODONE HYDROCHLORIDE"),
+    label("OXYCODONE", generic="OXYCODONE EXTENDED RELEASE"),
+    label("OXYCODONE", generic="OxyContin"),
+    label(generic="Oxycodone Hydrochloride Tablets, Extended-Release"),
+    label("OXYCODONE HYDROCHLORIDE", "OXYCODONE TEREPHTHALATE"),
+], ids=lambda f: f"{f['substance_name']} {f['generic_name']}")
+def test_warning_on_a_salt_or_a_form_is_of_the_substance(build, found):
+    row = build(chembl_drugs=[chembl("OXYCODONE", **SAFE)], openfda_labels=[found])["OXYCODONE"]
+    assert row["black_box_warning"] is True
+    assert row["conflicts"]["black_box_warning"] == [
+        {"source": "chembl_drugs", "value": False}, {"source": "openfda_labels", "value": True}]
+
+
+def test_label_finds_the_substance_by_its_unii(build):
+    row = build(chembl_drugs=[chembl("OXYCODONE", **SAFE)],
+                drugbank_open=[{"unii": "CD35PMG570", "name": "Oxycodone"}],
+                openfda_labels=[label(unii=["CD35PMG570"])])["OXYCODONE"]
+    assert row["black_box_warning"] is True
+
+
+@pytest.mark.parametrize("inn, found", [
+    ("OXYCODONE TEREPHTHALATE", label("OXYCODONE HYDROCHLORIDE")),  # another salt
+    ("OXYCODONE HYDROCHLORIDE", label("OXYCODONE")),
+    ("TESTOSTERONE", label("TESTOSTERONE UNDECANOATE")),  # an ester
+    ("NAPROXEN", label("NAPROXEN", generic="Naproxen and Esomeprazole")),  # the fields differ
+    ("NAPROXEN", label("IBUPROFEN", generic="Naproxen")),
+])
+def test_label_that_is_not_certain_makes_the_flag_unknown(build, inn, found):
+    row = build(chembl_drugs=[chembl(inn, **SAFE)], openfda_labels=[found, {**found, "set_id": "L2"}])[inn]
+    assert row["black_box_warning"] is None
+    name = found["substance_name"][0]
+    assert row["conflicts"]["black_box_warning"] == [
+        {"source": "chembl_drugs", "value": False},
+        {"source": "openfda_labels", "value": True, "name": name, "labels": ["L1", "L2"]}]
+
+
+@pytest.mark.parametrize("inn", ["CHLORIDE", "SODIUM", "ASPIRIN"])
+def test_label_of_another_substance_changes_nothing(build, inn):
+    row = build(chembl_drugs=[chembl(inn, **SAFE)], openfda_labels=[label("SODIUM CHLORIDE"), label("IBUPROFEN")])[inn]
+    assert (row["black_box_warning"], row["conflicts"]) == (False, {})
+
+
+@pytest.mark.parametrize("found", [
+    label("NAPROXEN SODIUM", "ESOMEPRAZOLE MAGNESIUM", generic="NAPROXEN"),
+    label(generic="naproxen sodium and esomeprazole magnesium")])
+def test_label_of_two_substances_is_a_combination_of_each(build, found):
+    rows = build(chembl_drugs=[chembl("NAPROXEN", 1, **SAFE), chembl("ESOMEPRAZOLE", 2, **SAFE)],
+                 openfda_labels=[found])
+    for name in ("NAPROXEN", "ESOMEPRAZOLE"):
+        assert (rows[name]["black_box_warning"], rows[name]["conflicts"]) == (False, {})
+        listed, = rows[name]["combinations"]
+        assert (listed["id"], listed["boxed_warning"], len(listed["substances"])) == ("L1", True, 2)
+
+
+PRODUCTS = {
+    "fda_ndc": {"substance_name": "NALOXONE HYDROCHLORIDE; OXYCODONE HYDROCHLORIDE", "brand_name": "B", "product_ndc": "7"},
+    "fda_orange_book": {"ingredient": "NALOXONE; OXYCODONE", "trade_name": "B", "appl_no": "7"},
+    "ansm_drugs": {"specialite_name": "B", "cis_code": "7", "substances": [
+        {"name": "CHLORHYDRATE DE NALOXONE", "nature": "SA", "link": "1"},
+        {"name": "NALOXONE", "nature": "FT", "link": "1"}, {"name": "OXYCODONE", "nature": "FT", "link": "2"}]},
+    "aemps_drugs": {"vtm": "naloxone + oxycodone", "nombre": "B", "nregistro": "7"},
+    "anvisa_drugs": {"principio_ativo": "naloxone, oxycodone", "nome_produto": "B", "numero_registro": "7"},
+    "titck_drugs": {"atc_adi": "oxycodone and naloxone", "ilac_adi": "B", "barkod": "7"},
+    "cbg_drugs": {"werkzamestoffen": "NALOXONE#OXYCODONE", "productnaam": "B", "registratienummer": "7"},
+    "pharmac_drugs": {"chemical": "Oxycodone with naloxone", "brand": "B", "pharmacode": "7"},
+    "pmda_drugs": {"nonproprietary_name": "oxycodone/naloxone", "brand_name": "B"},
+    "anmat_drugs": {"nombre_generico": "OXYCODONE + NALOXONE", "nombre_comercial": "B", "numero_certificado": "7"},
+    "grls_drugs": {"inn_mnn": "Oxycodone+Naloxone", "trade_name": "B", "reg_number": "7"},
+    "ema_epar": {"inn_common_name": "oxycodone / naloxone", "medicine_name": "B", "product_number": "7"},
+}
+
+
+@pytest.mark.parametrize("source", PRODUCTS)
+def test_product_of_two_substances_is_a_combination_of_each(build, source):
+    rows = build(chembl_drugs=[chembl("OXYCODONE", 1), chembl("NALOXONE", 2)], **{source: [PRODUCTS[source]]})
+    assert set(rows) == {"OXYCODONE", "NALOXONE"}
+    for row in rows.values():
+        listed, = row["combinations"]
+        assert (listed["source"], listed["brand"], len(listed["substances"])) == (source, "B", 2)
+        assert listed.get("id") == (None if source == "pmda_drugs" else "7")
+        assert (row["brand_names"], row["country_ids"]) == ([], {})
+
+
+def test_salt_and_its_active_part_are_one_substance(build):
+    row = build(chembl_drugs=[chembl("OXYCODONE")], ansm_drugs=[{
+        "specialite_name": "OXYCONTIN", "cis_code": "7", "status": "Autorisation active", "substances": [
+            {"name": "CHLORHYDRATE D'OXYCODONE", "nature": "SA", "link": "1"},
+            {"name": "OXYCODONE", "nature": "FT", "link": "1"}]}])["OXYCODONE"]
+    assert (row["brand_names"], row["country_ids"], row["combinations"]) == (["OXYCONTIN"], {"FR": ["7"]}, [])
+
+
 def test_two_molecules_with_one_name_keep_both(build):
     row = build(chembl_drugs=[chembl("AAA", 1, withdrawn_flag=False, inchi=""),
                               chembl("aaa", 2, withdrawn_flag=True, inchi="InChI=2")])["AAA"]
@@ -131,9 +232,26 @@ def test_harvest_that_did_not_end_raises(build, tmp_path):
     checkpoint.write_text('{"cursor": 100, "total": 1}')
     with pytest.raises(ValueError, match="chembl_drugs"):
         build(chembl_drugs=[chembl("AAA")])
-    assert set(build("--allow-partial")) == {"AAA"}
+    assert build("--allow-partial")["AAA"]["incomplete_sources"]["chembl_drugs"] == "cut"
+    manifest = json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())
+    assert (manifest["complete"], manifest["incomplete_sources"]["chembl_drugs"]) == (False, "cut")
     checkpoint.write_text('{"cursor": null, "total": 1}')
     assert set(build()) == {"AAA"}
+
+
+def test_absent_harvests_are_named(build, tmp_path):
+    row = build(chembl_drugs=[chembl("AAA")], openfda_labels=[label(), label("ZZZ")])["AAA"]
+    manifest = json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())
+    assert row["incomplete_sources"] == manifest["incomplete_sources"] == {
+        n: "absent" for n in unified.SOURCES if n not in ("chembl_drugs", "openfda_labels")}
+    assert manifest["rows"] == 1
+    assert (manifest["boxed_warning_labels_without_a_name"], manifest["boxed_warning_labels_of_no_row"]) == (1, 1)
+
+
+def test_whole_build_is_marked_complete(build, tmp_path):
+    row = build(**{n: [] for n in unified.SOURCES if n != "chembl_drugs"}, chembl_drugs=[chembl("AAA")])["AAA"]
+    assert row["incomplete_sources"] == {}
+    assert json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())["complete"] is True
 
 
 def test_folder_without_a_harvest_raises(build):
