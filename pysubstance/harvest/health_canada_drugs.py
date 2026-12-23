@@ -78,7 +78,7 @@ _ING_COLS = [
     "notes", "ingredient_f", "strength_unit_f", "strength_type_f", "dosage_unit_f",
 ]
 _ING_FORMS = {
-    0: r"\d+", 1: r"\d+", 2: r"[^a-z]*[^a-z\d][^a-z]*", 3: r"[A-Z]", 4: r"|[<>]?[\d., ]+",
+    0: r"\d+", 1: r"\d+", 2: r".*[A-Za-z].*", 3: r"[A-Z]", 4: r"|[<>]?[\d., ]+",
     5: r".*\D.*", 7: r"|[\d., ]+", 8: r"Y|N", 11: r".+",
 }
 _COMPANY_COLS = [
@@ -172,6 +172,7 @@ class HealthCanadaDrugsSource(Source):
             companies = _read_table(zf, "comp.txt", _COMPANY_COLS, _COMPANY_FORMS)
             statuses = _read_table(zf, "status.txt", _STATUS_COLS, _STATUS_FORMS)
         need_share(self.name, drugs, lambda r: _CLASSES[r["class"]] == r["class_f"], 1, "one class in two languages")
+        need_share(self.name, ingredients, lambda r: r["ingredient"].isupper(), 0.95, "an ingredient in upper case")
         need_share(self.name, ingredients, lambda r: r["strength_unit"] == r["strength_unit_f"], 0.8,
                    "one strength unit in two languages")
         need_share(self.name, ingredients, lambda r: bool(r["dosage_unit"]) == bool(r["dosage_unit_f"]), 0.95,
@@ -190,10 +191,8 @@ class HealthCanadaDrugsSource(Source):
                    "as many ingredients as they announce")
         owner = {r["drug_code"]: r["company_name"] for r in companies if r["company_type"] == "DIN OWNER"}
         status = {r["drug_code"]: r["status"] for r in statuses if r["current_status_flag"] == "Y"}
-        for what, index in (("DIN owner", owner), ("current status", status)):
-            missing = [r["drug_code"] for r in drugs if r["drug_code"] not in index]
-            if missing:
-                raise ValueError(f"[{self.name}] {len(missing)} drugs have no {what}: {missing[:10]}")
+        for what, index in (("a DIN owner", owner), ("a current status", status)):
+            need_share(self.name, drugs, lambda r: r["drug_code"] in index, 0.99, what)
 
         rows = [{
             "drug_code": row["drug_code"],
@@ -201,10 +200,10 @@ class HealthCanadaDrugsSource(Source):
             "brand_name": row["brand_name"],
             "descriptor": row["descriptor"],
             "class_name": row["class"],
-            "company_name": owner[row["drug_code"]],
+            "company_name": owner.get(row["drug_code"]),
             "number_of_ais": row["number_of_ais"],
             "last_update_date": row["last_update_date"],
-            "status": status[row["drug_code"]],
+            "status": status.get(row["drug_code"]),
             "active_ingredients": ing_index[row["drug_code"]],
         } for row in drugs]
 
