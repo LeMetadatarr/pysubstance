@@ -76,7 +76,9 @@ Other products join on the ATC field, which has a code and an English name. The 
 
 The salt rule of this step: a salt without a row of its own joins its parent substance, a salt in the ATC name must also stand in the Dutch name, and a product never joins the row of another salt. So a product of hydrocortisone sodium succinate does not join HYDROCORTISONE SODIUM PHOSPHATE. MYCOFENOLAATMOFETIL is not a salt of mycophenolic acid, so it does not join that row. A product that fails one of these checks joins no row.
 
-A Swiss product (`swissmedic_drugs`) has an ATC code and the Latin names of its substances. It joins the row with the name of its substance, when that row has a code of the same main group (the first three characters). Other products join the row that has the code and the name without the salt. The salt rule is the same as for the Dutch list. A product of two or more substances joins only the row of the combination with its code. A harvest without the fields `atc_code` and `wirkstoffe` joins no product: harvest `swissmedic_drugs` again.
+A Swiss product (`swissmedic_drugs`) has an ATC code and the Latin names of its substances. It joins the row that has the code and the name of the substance, with or without its salt. A salt with a row of its own joins that row when its parent has the code. The list also has old codes that no row has. A product with one of these joins the row with its name, when that row has a code of the same main group (the first three characters).
+
+When the code stands only at another substance, the product joins no row, because the name or the code is wrong. For example, some lisdexamfetamine products are in the list as dexamfetamine. This also refuses right names whose code stands at the row of a group or of a salt, for example epoetin alfa at EPOETIN BETA. The salt rule is the same as for the Dutch list. A product of two or more substances joins only the row of the combination with its code. A product without a substance joins no row. A harvest without the fields `atc_code` and `wirkstoffe` joins no product: harvest `swissmedic_drugs` again.
 
 #### Find a substance
 

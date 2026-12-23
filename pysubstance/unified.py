@@ -322,9 +322,9 @@ _SPELLINGS = tuple((re.compile(given), common) for given, common in (
 #: More salts, esters and solvents that the Dutch list adds to a name.
 _DUTCH_SALT_WORDS = _SALT_WORDS | frozenset("""
     acetonide acetonsolvate anhydride benzoate butanol butylamine choline cilexetil citroenzuur cyclamate
-    cyclotate decanoate diacetate diadipate diaspartate dibesilate dibromide dichloride diethylamine difumarate digluconate
-    dihydrobromide dihydrogen dimaleate dimeglumine dimesilate dimethylsulfoxide dinitrate dipalmitate dipotassium
-    dipropionate ditartrate ditosilate embonate enantate ethylsuccinate etiprate furoate hemi hemisuccinate
+    cyclotate decanoate diacetate diadipate diaspartate dibesilate dibromide dichloride diethylamine
+    diisethionate difumarate digluconate dihydrobromide dihydrogen dimaleate dimeglumine dimesilate dimethylsulfoxide dinitrate dipalmitate dipotassium
+    dipropionate ditartrate ditosilate embonate enantate epolamine ethylsuccinate etiprate furoate hemi hemisuccinate
     hemitartrate hexacetonide hippurate hydrogen isetionate lactobionate methylsulfate monofumarate mononitrate
     monopotassium olamine palmitate pamoatinezuur pentahydrochloride pivalate propanediol propanolsolvate
     propionate propyleneglycolate pyroglutaminezuur resinate solvate tert tetrahydrochloride tetrasodium
@@ -449,25 +449,36 @@ def _from_latin(name: str) -> str:
 def _entry_of_latin(by_spelling: dict, atc_to_entries: dict, code: str, substances: list) -> Optional[dict]:
     """The one row of a product with Latin substances and an ATC code without a name.
 
-    It is the row with the name of the substance and a code of the same main
-    group, or else the row that has the code and the name without its salt.
+    It is the row with the name of the substance, or else the row that has the
+    code and the name without its salt. When the code stands at another
+    substance only, the name or the code is wrong: lisdexamfetamine products
+    are in the list as dexamfetaminum.
     """
     names = [_from_latin(s) for s in substances]
+    if not names:
+        return None
     combination = len(names) > 1
-    with_code = atc_to_entries.get(code.strip(), [])
+    code = code.strip()
+    with_code = atc_to_entries.get(code, [])
     # The code of a combination can also stand at one of its substances.
     holders = [e for e in with_code if bool(_COMBINATION.search(e["inn"])) == combination]
-    same = by_spelling.get(_spelling(names[0])) if len(names) == 1 and len(holders) == len(with_code) else None
-    # The list has old codes: everolimus with L01XE10, not L01EG02. But a combination can have one substance only.
-    if same and (not same["atc_codes"] or any(c.startswith(code.strip()[:3]) for c in same["atc_codes"])):
-        return same
     if combination:
         holders = [e for e in holders
                    if any(_salts_added(n, _parts(e["inn"], _NAME_SEPARATORS)[0]) is not None for n in names)]
-    elif names:
+    else:
         name = _LAST_VOWEL.sub("", names[0])
+        spelling = _spelling(names[0])
+        same = by_spelling.get(spelling)
+        if (len(holders) < len(with_code)  # one line of a combination product
+                or same and not _salts(same["inn"]) <= {m[0] for m in re.finditer(_SALT, spelling)}):
+            same = None
         holders = [e for e in holders if any((salts := _salts_added(name, _LAST_VOWEL.sub("", n))) is not None
                                              and _salts(e["inn"]) <= salts for n in [e["inn"], *e["synonyms"]])]
+        # The list has old codes, that no row has: everolimus with L01XE10, not L01EG02.
+        old = not with_code and same and (
+            not same["atc_codes"] or any(c.startswith(code[:3]) for c in same["atc_codes"]))
+        if same and (same in with_code or holders or old):
+            return same
     if len(holders) > 1:  # a salt and its substance
         holders = [e for e in holders if not _salts(e["inn"])]
     return holders[0] if len(holders) == 1 else None

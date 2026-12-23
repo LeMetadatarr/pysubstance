@@ -581,6 +581,8 @@ def test_swiss_product_joins_by_its_atc_code(build):
     # The row of the salt itself comes first, with or without the code.
     ("oxycodoni hydrochloridum", "N02AA05", {"OXYCODONE": ["N02AA05"], "OXYCODONE HYDROCHLORIDE": []},
      "OXYCODONE HYDROCHLORIDE"),
+    ("diclofenacum epolaminum", "M02AA15", {"DICLOFENAC": ["M02AA15"], "DICLOFENAC EPOLAMINE": []},
+     "DICLOFENAC EPOLAMINE"),
     ("acidum mycophenolicum", "", {"MYCOPHENOLIC ACID": ["L04AA06"]}, "MYCOPHENOLIC ACID"),
     ("mofetili mycophenolas", "L04AA06", {"MYCOPHENOLIC ACID": ["L04AA06"]}, None),
     ("dikalii clorazepas", "N05BA05", {"CLORAZEPIC ACID": ["N05BA05"]}, "CLORAZEPIC ACID"),
@@ -641,10 +643,14 @@ def test_swiss_product_does_not_join_a_salt_that_has_its_name_as_a_synonym(build
     assert row["country_ids"] == {}
 
 
-def test_swiss_product_joins_by_a_synonym_of_the_row(build):
-    row = build(chembl_drugs=[chembl("ALBUTEROL", atc_classifications=["R03AC02"], synonyms=[syn("Salbutamol")])],
-                swissmedic_drugs=[{"zulassungsnummer": "7", "bezeichnung": "B", "atc_code": "R03AC02",
-                                   "wirkstoffe": "salbutamolum"}])["ALBUTEROL"]
+@pytest.mark.parametrize("inn, synonym, code, substance", [
+    ("ALBUTEROL", "Salbutamol", "R03AC02", "salbutamolum"),
+    ("SODIUM IODIDE I 123", "Sodium iodide (123I)", "V09FX02", "natrii iodidum(123-I)"),
+])
+def test_swiss_product_joins_by_a_synonym_of_the_row(build, inn, synonym, code, substance):
+    row = build(chembl_drugs=[chembl(inn, atc_classifications=[code], synonyms=[syn(synonym)])],
+                swissmedic_drugs=[{"zulassungsnummer": "7", "bezeichnung": "B", "atc_code": code,
+                                   "wirkstoffe": substance}])[inn]
     assert (row["country_ids"], row["brand_names"]) == ({"CH": ["7"]}, ["B"])
 
 
