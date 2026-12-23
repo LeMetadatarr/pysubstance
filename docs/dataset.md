@@ -19,9 +19,9 @@ python -m pysubstance.unified --input data --output data
 
 A row comes from ChEMBL, RxNorm (`IN` and `PIN`), the fifth level of the WHO ATC index, EMA, TripSit or Erowid. Each other source adds to a row that exists, or adds nothing.
 
-The build reads 20 harvests of this package, marked in [Sources](sources.md). It also reads four files that this package does not harvest: `tripsit_drugs.jsonl`, `erowid_substances.jsonl`, `wiktionary_pronunciations.jsonl` and `cmu_pronunciations.jsonl`. An absent file gives a warning, and each row and the manifest name it. So without these four files, `complete` is `false`.
+The build reads 20 harvests of this package, marked in [Sources](sources.md). It also reads four files that this package does not harvest: `tripsit_drugs.jsonl`, `erowid_substances.jsonl`, `wiktionary_pronunciations.jsonl` and `cmu_pronunciations.jsonl`. An absent file of these four does not make the build incomplete: the log names it, and the manifest lists it in `missing_optional_sources`.
 
-A harvest that did not reach its end is used as it is, with a warning.
+A harvest that is not known to be whole is used as it is, with a warning.
 
 ## Example
 
@@ -109,7 +109,7 @@ A name can be a synonym of its row: vitamin D3 stands in the row CHOLECALCIFEROL
 | `categories` | list of strings | Categories from `tripsit_drugs` and `erowid_substances`. |
 | `tripsit_summary` | string or null | Summary from TripSit, or else the Erowid description. |
 | `conflicts` | object | Field name to the list of values that the sources do not agree on. Each item has `source` and `value`. When two ChEMBL molecules have one name, the last one fills the row. A record with the name of the row wins over one that came through a synonym. |
-| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). Empty when `complete` is true. |
+| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end, has failed items or lost rows, or the file has fewer bytes than its checkpoint records), `no_checkpoint` (no checkpoint of this dataset beside the file, so it may hold only a part), `old_checkpoint` (the checkpoint records no size, or fewer added rows than its total, so the file is not known to be whole), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). An absent file of `tripsit_drugs`, `erowid_substances`, `wiktionary_pronunciations` or `cmu_pronunciations` is not named: this package does not harvest them. Empty when the build had every other source. |
 
 ## Combinations and names
 
@@ -130,8 +130,8 @@ A Japanese product (`pmda_drugs`) gives a brand name only, without an id.
 ## Boxed warnings
 
 - `true`: ChEMBL reports a warning, or a label of the substance, or of one of its salts or forms, has one.
-- `false`: the harvest of the openFDA labels is complete, at least one label of the substance was found, no label with a boxed warning names the substance (a label of a combination included, and a label that has it in its list of ingredients, also as a salt or metal of one word), and ChEMBL reports none for the substance or another form of it.
-- `null`: unknown. The labels are absent or cut, or no label of the substance was found, or a label with a warning can be of this substance but the join is not certain, for example because two substances share the name or because the label gives only a list of ingredients, or ChEMBL reports a warning for another form of the substance. In the last two cases `conflicts` has the warning: the `name` on the label and its `labels` (openFDA `set_id`), or the `name` of the other form. A name from a list of ingredients has at most 10 `labels`. The value is also `null` when the substance is in a combination whose label has a warning. That warning stands in `combinations`, not in `conflicts`.
+- `false`: `openfda_labels` is not in `incomplete_sources`, at least one label of the substance was found, no label with a boxed warning names the substance (a label of a combination included, and a label that has it in its list of ingredients, also as a salt or metal of one word), and ChEMBL reports none for the substance or another form of it.
+- `null`: unknown. `openfda_labels` is in `incomplete_sources`, or no label of the substance was found, or a label with a warning can be of this substance but the join is not certain, for example because two substances share the name or because the label gives only a list of ingredients, or ChEMBL reports a warning for another form of the substance. In the last two cases `conflicts` has the warning: the `name` on the label and its `labels` (openFDA `set_id`), or the `name` of the other form. A name from a list of ingredients has at most 10 `labels`. The value is also `null` when the substance is in a combination whose label has a warning. That warning stands in `combinations`, not in `conflicts`.
 
 Never show `null` as "no warning". Many openFDA labels with a boxed warning have no substance name, generic name or UNII: 61% of them in one full harvest. Almost all of these have `spl_product_data_elements`, a text with the brand name and all ingredients. The text does not say which ingredient is active, so a label of this kind never gives `true`, and an inactive ingredient, for example mannitol, is `null` too. A salt or a metal of one word, for example calcium or tromethamine, is also a part of other names. When the word stands in such a text, the row is `null`, but `conflicts` does not show the label.
 
@@ -141,13 +141,23 @@ When no label in the file has the field `spl_product_data_elements`, `false` spe
 
 The build cannot tell an active ingredient from an excipient in this text. [Issue 21](https://github.com/LeMetadatarr/pysubstance/issues/21) records this limit.
 
-A label is joined on `substance_name` and UNII first, then on `generic_name` without the words of salts and dosage forms. The harvest is complete when `openfda_labels_checkpoint.json` beside it says so. Without that file, or when the labels file has a damaged line, no value is `false`.
+A label is joined on `substance_name` and UNII first, then on `generic_name` without the words of salts and dosage forms. When `openfda_labels` is in `incomplete_sources`, for example because it has no checkpoint or has a damaged line, no value is `false`.
+
+A `--refresh` of a labels folder that harvestkit 0.1.5a1 or older wrote keeps the labels that the FDA has removed since then. The build reads them as it reads the other labels.
 
 ## Manifest
 
-The build writes `unified_drugs.manifest.json` beside the dataset. It has the number of `rows`, `complete`, `incomplete_sources`, `damaged_lines` (for each source, how many lines were skipped and how many had bytes that are not UTF-8), and two counts of labels with a boxed warning that no row shows: `boxed_warning_labels_without_a_name` and `boxed_warning_labels_of_no_row`.
+The build writes `unified_drugs_manifest.json` beside the dataset, and the same content as `unified_drugs.manifest.json`, the name of earlier versions. Before the build replaces the dataset, it writes both as partial, with the source `unified_drugs` and the reason `stopped`, so a build that was stopped is not complete. They have the number of `rows`, `complete`, `incomplete_sources`, `missing_optional_sources`, `damaged_lines` (for each source, how many lines were skipped and how many had bytes that are not UTF-8), and two counts of labels with a boxed warning that no row shows: `boxed_warning_labels_without_a_name` and `boxed_warning_labels_of_no_row`. They also have `state` and `sources`, in the form that `harvestkit.publish` reads.
 
-`complete` is true when all 24 files are there, no checkpoint says that a harvest was cut, and no line is damaged. A file without a checkpoint counts as whole. `complete` does not tell how old the data is, and it does not say that a value is known.
+
+`complete` is true when `incomplete_sources` is empty. For each of the 20 harvests of this package, the file is then there, no line of it is damaged, and its checkpoint:
+
+- is of that dataset and is at its end,
+- records no failed item, lost row or cut part,
+- records a size, and the file has at least that many bytes,
+- records all its rows as added.
+
+A file of the four other sources can have no checkpoint. A checkpoint from harvestkit 0.1.5a1 or older records no added rows, so its harvest is `old_checkpoint`: harvest it again with `--refresh`. `complete` does not tell how old the data is, and it does not say that a value is known.
 
 ## Publish
 
@@ -157,7 +167,7 @@ harvestkit can push a file to a Hugging Face dataset. It needs the extra `hf`, a
 python -m harvestkit.publish --name unified_drugs --output data --collection drugs-and-substances --dry-run
 ```
 
-A dry run uploads nothing. `harvestkit.publish` does not read `unified_drugs.manifest.json`, so it does not mark an incomplete build as partial. Read `complete` before you publish. See the [publish page of harvestkit](https://github.com/LeMetadatarr/harvestkit/blob/dev/docs/publish.md).
+A dry run uploads nothing. `harvestkit.publish` reads `unified_drugs_manifest.json`. It pushes a partial build with a warning that names each source and its reason, and the dataset card says that the data is partial. With `--require-complete` it refuses a partial build before any upload. See the [publish page of harvestkit](https://github.com/LeMetadatarr/harvestkit/blob/dev/docs/publish.md).
 
 ---
 [← Prev](sources.md) · [Home](index.md)

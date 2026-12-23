@@ -3,7 +3,10 @@ import json
 import time
 
 import pytest
+from harvestkit.engine import all_sources
+from harvestkit.manifest import why_partial
 
+import pysubstance.harvest  # noqa: F401  registers the sources
 from pysubstance import unified
 
 
@@ -88,7 +91,7 @@ def labels_end(tmp_path):
     """Writes the checkpoint of the labels harvest: at its end, or before it."""
     def write(cursor=None):
         (tmp_path / "in").mkdir(exist_ok=True)
-        (tmp_path / "in" / "openfda_labels_checkpoint.json").write_text(json.dumps({"cursor": cursor}))
+        (tmp_path / "in" / "openfda_labels_checkpoint.json").write_text(json.dumps({"cursor": cursor, "size": 0}))
     return write
 
 
@@ -512,7 +515,7 @@ def test_a_damaged_labels_file_does_not_say_that_there_is_no_warning(build, labe
     assert build(chembl_drugs=[chembl("AAA")], openfda_labels=text)["AAA"]["black_box_warning"] is None
 
 
-@pytest.mark.parametrize("checkpoint", ['{"cursor": 100, "total": 1}', '{"size": 0}', '{"cur'])
+@pytest.mark.parametrize("checkpoint", ['{"cursor": 100, "total": 1, "added": 1}', '{"size": 0}', '{"cur'])
 def test_a_cut_harvest_is_used_and_marked(build, tmp_path, capsys, checkpoint):
     (tmp_path / "in").mkdir()
     path = tmp_path / "in" / "chembl_drugs_checkpoint.json"
@@ -521,15 +524,21 @@ def test_a_cut_harvest_is_used_and_marked(build, tmp_path, capsys, checkpoint):
     assert "chembl_drugs: the harvest did not reach its end" in capsys.readouterr().err
     manifest = json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())
     assert (manifest["complete"], manifest["incomplete_sources"]["chembl_drugs"]) == (False, "cut")
-    path.write_text('{"cursor": null, "total": 1}')
+    path.write_text('{"cursor": null, "total": 1, "added": 1, "size": 0}')
     assert "chembl_drugs" not in build()["AAA"]["incomplete_sources"]
 
 
+#: The files that this package does not harvest.
+OPTIONAL = ("tripsit_drugs", "erowid_substances", "wiktionary_pronunciations", "cmu_pronunciations")
+
+
 def test_absent_harvests_are_named(build, tmp_path):
+    for name in ("chembl_drugs", "openfda_labels"):
+        checkpoint(tmp_path / "in", name)
     row = build(chembl_drugs=[chembl("AAA")], openfda_labels=[label(), label("ZZZ")])["AAA"]
     manifest = json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())
     assert row["incomplete_sources"] == manifest["incomplete_sources"] == {
-        n: "absent" for n in unified.SOURCES if n not in ("chembl_drugs", "openfda_labels")}
+        n: "absent" for n in unified.SOURCES if n not in ("chembl_drugs", "openfda_labels", *OPTIONAL)}
     assert manifest["rows"] == 1
     assert (manifest["boxed_warning_labels_without_a_name"], manifest["boxed_warning_labels_of_no_row"]) == (1, 1)
 
@@ -542,6 +551,8 @@ def test_a_label_with_ingredients_is_not_one_without_a_name(build, tmp_path):
 
 
 def test_whole_build_is_marked_complete(build, tmp_path):
+    for name in unified.SOURCES:
+        checkpoint(tmp_path / "in", name)
     row = build(**{n: [] for n in unified.SOURCES if n != "chembl_drugs"}, chembl_drugs=[chembl("AAA")])["AAA"]
     assert row["incomplete_sources"] == {}
     assert json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())["complete"] is True
@@ -870,3 +881,201 @@ def test_dutch_spelling_and_salts(build, substance, name):
     row = build(chembl_drugs=[chembl(name, atc_classifications=["N02BE01"])], cbg_drugs=[
         {"registratienummer": "7", "productnaam": "B", "atc": f"N02BE01 - {name}", "werkzamestoffen": substance}])[name]
     assert row["country_ids"] == {"NL": ["7"]}
+
+
+def test_harvestkit_sees_that_a_build_is_partial(build, tmp_path):
+    build(chembl_drugs=[chembl("AAA")])
+    out = tmp_path / "out"
+    assert "who_atc: not started" in why_partial("unified_drugs", out)
+    old, new = (out / f"unified_drugs{sep}manifest.json" for sep in "._")
+    assert old.read_text() == new.read_text()
+
+
+def test_a_build_without_the_files_of_other_packages_is_complete(build, tmp_path, capsys):
+    build(**whole(tmp_path, chembl_drugs=[chembl("AAA")]))
+    manifest = json.loads((tmp_path / "out" / "unified_drugs_manifest.json").read_text())
+    assert (manifest["complete"], manifest["state"]) == (True, "complete")
+    assert manifest["missing_optional_sources"] == list(OPTIONAL)
+    assert why_partial("unified_drugs", tmp_path / "out") == ""
+    out = capsys.readouterr().out
+    assert all(name in out for name in OPTIONAL)
+
+
+def test_a_damaged_file_of_another_package_still_counts(build, tmp_path):
+    build(tripsit_drugs='{"name": "AAA"}\n{"na')
+    assert "tripsit_drugs: damaged" in why_partial("unified_drugs", tmp_path / "out")
+
+
+def checkpoint(folder, name, cursor=None, **fields):
+    folder.mkdir(exist_ok=True)
+    (folder / f"{name}_checkpoint.json").write_text(json.dumps({"cursor": cursor, "size": 0, **fields}))
+
+
+HARVESTED = [n for n in unified.SOURCES if n not in OPTIONAL]
+
+
+def whole(tmp_path, **rows):
+    """The harvests of this package, each at its end. Returns the arguments of the build."""
+    harvests = {n: rows.get(n, []) for n in HARVESTED}
+    for name, lines in harvests.items():
+        checkpoint(tmp_path / "in", name, size=sum(len(json.dumps(r)) + 1 for r in lines))
+    return harvests
+
+
+def manifest_of(tmp_path):
+    return json.loads((tmp_path / "out" / "unified_drugs_manifest.json").read_text())
+
+
+def test_a_folder_with_each_checkpoint_at_its_end_is_complete(build, tmp_path):
+    build(**whole(tmp_path, chembl_drugs=[chembl("AAA")]))
+    assert manifest_of(tmp_path)["complete"] is True
+
+
+def test_empty_files_without_a_checkpoint_are_not_complete(build, tmp_path):
+    build(**{n: [] for n in HARVESTED})
+    manifest = manifest_of(tmp_path)
+    assert manifest["complete"] is False
+    assert manifest["incomplete_sources"] == {n: "no_checkpoint" for n in HARVESTED}
+    assert manifest["sources"]["who_atc"] == {"state": "partial", "reason": "no checkpoint"}
+    assert "who_atc: no checkpoint" in why_partial("unified_drugs", tmp_path / "out")
+
+
+def test_one_harvest_without_its_checkpoint_is_not_complete(build, tmp_path):
+    harvests = whole(tmp_path)
+    (tmp_path / "in" / "who_atc_checkpoint.json").unlink()
+    build(**harvests)
+    assert manifest_of(tmp_path)["incomplete_sources"] == {"who_atc": "no_checkpoint"}
+
+
+@pytest.mark.parametrize("left", [0, 1])
+def test_a_file_that_lacks_recorded_rows_is_not_complete(build, tmp_path, left):
+    rows = [chembl("AAA", 1), chembl("BBB", 2)]
+    harvests = whole(tmp_path, chembl_drugs=rows)
+    build(**{**harvests, "chembl_drugs": rows[:left]})
+    assert manifest_of(tmp_path)["incomplete_sources"] == {"chembl_drugs": "cut"}
+
+
+@pytest.mark.parametrize("loss", [{"failed": {"count": 1, "ids": ["1"]}}, {"lost": 2}, {"cut": ["a"]}])
+@pytest.mark.parametrize("name", ["who_atc", "tripsit_drugs"])
+def test_a_harvest_with_a_loss_is_not_complete(build, tmp_path, loss, name):
+    harvests = whole(tmp_path)
+    checkpoint(tmp_path / "in", name, **loss)
+    build(**{**harvests, name: []})
+    assert manifest_of(tmp_path)["incomplete_sources"] == {name: "cut"}
+
+
+def test_a_file_of_another_package_needs_no_checkpoint(build, tmp_path):
+    build(**whole(tmp_path), tripsit_drugs=[])
+    assert manifest_of(tmp_path)["complete"] is True
+
+
+def test_a_cut_labels_file_gives_unknown_and_never_no_warning(build, tmp_path):
+    labels = [{**x, **PLAIN} for x in REAL_LABELS]
+    harvests = whole(tmp_path, chembl_drugs=REAL_CHEMBL, openfda_labels=labels)
+    name = REAL_CHEMBL[0]["pref_name"]
+    assert build(**harvests)[name]["black_box_warning"] is False
+    assert build(**{**harvests, "openfda_labels": labels[:1]})[name]["black_box_warning"] is None
+
+
+@pytest.mark.parametrize("kill", [1, 2, 3, 4, 5])
+def test_a_killed_build_leaves_no_complete_manifest_beside_new_rows(build, tmp_path, monkeypatch, kill):
+    harvests = whole(tmp_path, chembl_drugs=[chembl("AAA")])
+    build(**harvests)
+    out = tmp_path / "out"
+    old = (out / "unified_drugs.jsonl").read_text()
+    replace, calls = unified.os.replace, []
+
+    def killed(*args):
+        calls.append(args)
+        if len(calls) == kill:
+            raise KeyboardInterrupt
+        replace(*args)
+
+    monkeypatch.setattr(unified.os, "replace", killed)
+    with pytest.raises(KeyboardInterrupt):
+        build(**{**harvests, "chembl_drugs": []})
+    if (out / "unified_drugs.jsonl").read_text() != old:
+        for name in ("unified_drugs_manifest.json", "unified_drugs.manifest.json"):
+            manifest = json.loads((out / name).read_text())
+            assert manifest["complete"] is False, name
+        assert why_partial("unified_drugs", out)
+
+
+TWO_ROWS = {"who_atc": {"atc_code": "N02BA01", "name": "aspirin"}, "openfda_labels": label("AAA", **PLAIN)}
+
+
+@pytest.mark.parametrize("left", [0, 1], ids=["emptied", "cut"])
+@pytest.mark.parametrize("name", sorted(TWO_ROWS))
+def test_a_checkpoint_without_a_size_does_not_say_that_the_file_is_whole(build, tmp_path, name, left):
+    labels = [label("AAA", number=n, **PLAIN) for n in ("L1", "L2")]
+    harvests = whole(tmp_path, chembl_drugs=[chembl("AAA")], openfda_labels=labels)
+    (tmp_path / "in" / f"{name}_checkpoint.json").write_text('{"cursor": null, "total": 2}')
+    row = build(**{**harvests, name: [TWO_ROWS[name]][:left]})["AAA"]
+    manifest = manifest_of(tmp_path)
+    assert manifest["incomplete_sources"] == row["incomplete_sources"] == {name: "old_checkpoint"}
+    assert manifest["sources"][name] == {"state": "partial", "reason": "old checkpoint"}
+    assert row["black_box_warning"] is (None if name == "openfda_labels" else False)
+
+
+@pytest.mark.parametrize("name", ["who_atc", "openfda_labels", "tripsit_drugs"])
+def test_the_checkpoint_of_another_dataset_does_not_count(build, tmp_path, name):
+    harvests = whole(tmp_path, chembl_drugs=[chembl("AAA")], openfda_labels=[label("AAA", **PLAIN)])
+    checkpoint(tmp_path / "in", name, dataset="other", size=0)
+    row = build(**{name: [], **harvests})["AAA"]
+    assert manifest_of(tmp_path)["incomplete_sources"] == {name: "no_checkpoint"}
+    assert row["black_box_warning"] is (None if name == "openfda_labels" else False)
+
+
+@pytest.mark.parametrize("fields, reason", [
+    ({"failed": {"count": 1, "ids": ["1"]}, "lost": 1}, "failed items"),
+    ({"lost": 2}, "lost rows"), ({"cut": ["a"]}, "lost rows"),
+    ({"cursor": 3, "lost": 2}, "stopped")])
+def test_the_manifest_names_a_loss_in_the_words_of_harvestkit(build, tmp_path, fields, reason):
+    harvests = whole(tmp_path)
+    checkpoint(tmp_path / "in", "who_atc", dataset="who_atc", **fields)
+    build(**harvests)
+    manifest = manifest_of(tmp_path)
+    assert manifest["sources"]["who_atc"] == {"state": "partial", "reason": reason}
+    assert manifest["incomplete_sources"] == {"who_atc": "cut"}
+
+
+def test_a_resumed_harvest_of_an_old_harvestkit_is_not_whole(build, tmp_path, monkeypatch, capsys):
+    """harvestkit up to 0.1.3a1 saved a cursor and a total. Its part number points at
+    another month today, so the resumed harvest skips labels and still ends."""
+    def record(number, substance, boxed=""):
+        fields = ("brand_name", "generic_name", "manufacturer_name", "product_type", "route", "substance_name",
+                  "unii", "application_number", "rxcui", "package_ndc", "spl_id")
+        openfda = {**{f: ["x"] for f in fields}, "substance_name": [substance], "generic_name": [substance]}
+        sections = ("indications_and_usage", "warnings", "dosage_and_administration", "drug_interactions",
+                    "adverse_reactions", "description", "active_ingredient", "inactive_ingredient",
+                    "spl_product_data_elements")
+        return {"set_id": number, "id": number, "effective_time": "20200101", "openfda": openfda,
+                "boxed_warning": [boxed] if boxed else None, **{f: ["x"] for f in sections}}
+
+    source = all_sources()["openfda_labels"]
+    months = {"old": [record("A", "AAA"), record("B", "BBB")],
+              "skipped": [record("W", "FLUOROURACIL", "WARNING")],
+              "resumed": [record("F", "FLUOROURACIL"), record("C", "CCC", "WARNING")]}
+    monkeypatch.setattr(source, "partitions", lambda self: [{"search": name} for name in months])
+
+    def get_json(self, url, params=None):
+        found = months[params["search"]][params["skip"]:]
+        return {"meta": {"results": {"total": len(found)}}, "results": found}
+
+    monkeypatch.setattr(source, "get_json", get_json)
+    harvests = whole(tmp_path, chembl_drugs=REAL_CHEMBL)
+    del harvests["openfda_labels"]
+    folder = tmp_path / "in"
+    old = [source().map_row(r) for r in months["old"]]
+    (folder / "openfda_labels.jsonl").write_text("".join(json.dumps(r) + "\n" for r in old))
+    (folder / "openfda_labels_checkpoint.json").write_text('{"cursor": {"part": 2, "skip": 0}, "total": 2}')
+
+    assert source(delay=0).run(folder) == 4
+    left = json.loads((folder / "openfda_labels_checkpoint.json").read_text())
+    assert (left["cursor"], left["added"], left["total"]) == (None, 2, 4)
+    capsys.readouterr()
+    row = build(**harvests)["FLUOROURACIL"]
+    assert row["black_box_warning"] is None
+    assert row["incomplete_sources"] == {"openfda_labels": "old_checkpoint"}
+    assert manifest_of(tmp_path)["complete"] is False
+    assert "openfda_labels: " in (err := capsys.readouterr().err) and "--refresh" in err

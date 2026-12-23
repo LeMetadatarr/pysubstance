@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.12a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.12a1) (2026-12-23)
+
+[Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.11a1...0.1.12a1)
+
+**Merged pull requests:**
+
+- fix: manifest of the unified build, harvest help, repeated GRLS rows [\#27](https://github.com/LeMetadatarr/pysubstance/pull/27) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.11a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.11a1) (2026-12-23)
 
 [Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.10a1...0.1.11a1)

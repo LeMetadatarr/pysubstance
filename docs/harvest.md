@@ -35,7 +35,7 @@ pysubstance-harvest drugbank_open --csv drugbank_open.csv --output data
 pysubstance-harvest aemps_drugs --help
 ```
 
-The second command sends requests to the Spanish registry. `--list`, or no argument, prints the 26 names. An unknown name ends with exit code 2. `--help` comes after a name.
+The second command sends requests to the Spanish registry. `--list`, or no argument, prints the 26 names. An unknown name ends with exit code 2. `--help` alone prints the usage and the names. After a name, it prints the options of that harvester.
 
 | Option | Default | Effect |
 | :--- | :--- | :--- |
@@ -51,9 +51,15 @@ The harvest of `name` writes `name.jsonl`, `name_checkpoint.json` and `name_mani
 
 ## Resume and failures
 
+A harvest stops at a failed request, or at an answer that has another layout than the parser expects. The command ends with an error. The next run continues from the last page that was written. A run of a complete harvest fetches nothing: use `--refresh` to collect again.
+
+A harvest with failed items, or with a gap that `--accept-gap` accepted, stays partial. A plain run of it says `already complete` and does not repair it. Only `--refresh` does.
+
 When a `--refresh` lacks rows of the old file, the old file stays as `name.jsonl.kept-1`, or the next free number, with a warning. This holds for each harvester. A harvester without a row id (most of them) also counts a changed row as lost, so most of its refreshes keep a full old copy. A drug that DrugBank removed looks the same as a CSV file that was cut short, so `drugbank_open` keeps the old file then too.
 
-A harvest stops at a failed request, or at an answer that has another layout than the parser expects. The command ends with an error. The next run continues from the last page that was written. A run of a complete harvest fetches nothing: use `--refresh` to collect again.
+In a folder that harvestkit 0.1.5a1 or older wrote, the [unified build](dataset.md#manifest) names each harvest `old_checkpoint` or `no_checkpoint`. Collect it again with `--refresh`. A harvester with a row id, such as `openfda_labels`, then keeps the old rows that the source no longer gives.
+
+When a `grls_drugs` run is killed while it writes, the next run records fewer added rows than the file has, and the build names the harvest `old_checkpoint`. Run it with `--refresh`. If that `--refresh` is killed, run `--refresh` again. This run continues the stopped one, so when the build still names `grls_drugs`, run `--refresh` once more.
 
 `aemps_drugs` and `openfda_labels` send a failed request again before they stop. The other harvesters do not.
 
