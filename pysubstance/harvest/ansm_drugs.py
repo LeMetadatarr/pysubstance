@@ -131,7 +131,9 @@ class AnsmDrugsSource(Source):
         compo = _compositions(_download(session, COMPO_URL))
         substances: Dict[str, List[dict]] = defaultdict(list)
         for row in compo:
-            substances[row[0]].append({"code": row[2], "name": row[3], "dosage": row[4]})
+            # A salt ("SA") and its active part ("FT") are one substance with one link number.
+            substances[row[0]].append({"code": row[2], "name": row[3], "dosage": row[4],
+                                       "nature": row[6], "link": row[7]})
 
         # Phase 2: speciality list.
         rows: List[dict] = [{

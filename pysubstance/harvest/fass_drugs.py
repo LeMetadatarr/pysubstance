@@ -24,30 +24,34 @@ from typing import Any, Dict, List, Optional
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 
+from pysubstance.harvest._checks import need_rows, need_share
+
 BASE_URL = "https://fass.se/products/{letter}"
 LETTERS = list("abcdefghijklmnopqrstuvwxyz")
 NPL_RE = re.compile(r"/product/(\d+)")
 
 
 def _parse_letter_page(soup, seen: set) -> List[Dict[str, Any]]:
-    """Extract drug rows from a FASS letter listing page."""
-    rows = []
-    for a in soup.select("li a"):
-        href = a.get("href", "")
-        m = NPL_RE.search(href)
-        if not m:
-            continue
-        npl_id = m.group(1)
-        product_url = href if href.startswith("http") else f"https://fass.se{href}"
-        li_text = a.get_text(strip=True)
+    """Extract drug rows from a FASS letter listing page.
 
-        # Trade name: from the heading preceding the <ul> that contains this <li>
-        parent_li = a.parent  # <li>
-        parent_ul = parent_li.parent  # <ul>
-        prev = parent_ul.find_previous_sibling()
-        trade_name = prev.get_text(strip=True) if prev else ""
-        if not trade_name or not li_text:
-            raise ValueError(f"[fass_drugs] no trade name or no dosage form for {href}")
+    Each trade name is the ``<summary>`` before a list; each link of the list has
+    the dosage form and the company in two ``<span>``.
+
+    Raises:
+        ValueError: the page has another layout.
+    """
+    rows = []
+    links = [a for a in soup.select("li a") if NPL_RE.search(a.get("href", ""))]
+    for a in links:
+        href = a["href"]
+        npl_id = NPL_RE.search(href).group(1)
+        product_url = href if href.startswith("http") else f"https://fass.se{href}"
+        spans = [span.get_text(strip=True) for span in a.select("span")]
+        heading = a.find_parent(["ol", "ul"]).find_previous_sibling()
+        if len(spans) != 2 or not all(spans) or heading is None or heading.name != "summary":
+            raise ValueError(f"[fass_drugs] the layout changed at {href}")
+        dosage_form, manufacturer = spans
+        trade_name = heading.get_text(strip=True)
 
         key = (trade_name, npl_id)
         if key in seen:
@@ -56,12 +60,14 @@ def _parse_letter_page(soup, seen: set) -> List[Dict[str, Any]]:
 
         rows.append({
             "trade_name": trade_name,
-            "dosage_form": li_text,
-            "manufacturer": "",
+            "dosage_form": dosage_form,
+            "manufacturer": manufacturer,
             "npl_id": npl_id,
             "product_url": product_url,
             "language": "sv",
         })
+    # Nearly each dosage form has a strength, and nearly no company has a digit.
+    need_share("fass_drugs", rows, lambda r: re.search(r"\d", r["dosage_form"]), 0.5, "a strength in the first span")
     return rows
 
 
@@ -106,8 +112,7 @@ class FassDrugsSource(_HttpMixin, Source):
         r.raise_for_status()
 
         soup = BeautifulSoup(r.text, "html.parser")
-        if not soup.select_one('li a[href*="/product/"]'):
-            raise ValueError(f"[{self.name}] no products on {url}")
+        need_rows(self.name, soup.select('li a[href*="/product/"]'), f"products on {url}")
         rows = _parse_letter_page(soup, self._seen)
 
         return rows, idx + 1

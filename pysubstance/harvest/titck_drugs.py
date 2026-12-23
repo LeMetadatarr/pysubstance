@@ -20,7 +20,7 @@ Run it::
 """
 from __future__ import annotations
 
-from typing import Any, List
+from typing import List
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 

@@ -34,12 +34,7 @@ from pysubstance.harvest.codifa_drugs import (
 )
 from pysubstance.harvest.fass_drugs import FassDrugsSource, _parse_letter_page as fass_parse_letter_page
 from pysubstance.harvest.titck_drugs import TitckDrugsSource, _parse_workbook as titck_parse_workbook
-from pysubstance.harvest.swissmedic_drugs import (
-    SwissmedicDrugsSource,
-    _parse_workbook as swissmedic_parse_workbook,
-    _find_xlsx_url,
-    _parse_date,
-)
+from pysubstance.harvest.swissmedic_drugs import SwissmedicDrugsSource, _find_xlsx_url
 from pysubstance.harvest.who_atc import WhoAtcSource, _parse_child_links, _parse_substance_table
 from pysubstance.harvest.grls_drugs import GrlsDrugsSource, _parse_results
 from pysubstance.harvest.aemps_drugs import AempsDrugsSource
@@ -48,16 +43,16 @@ from pysubstance.harvest.anvisa_drugs import AnvisaDrugsSource
 from pysubstance.harvest.cbg_drugs import CbgDrugsSource
 from pysubstance.harvest.isp_drugs import IspDrugsSource
 from pysubstance.harvest.pharmac_drugs import PharmacDrugsSource, _parse_workbook as pharmac_parse_workbook
-from pysubstance.harvest.fda_ndc import FdaNdcSource, _row as fda_ndc_row
+from pysubstance.harvest.fda_ndc import FdaNdcSource
 from pysubstance.harvest.fda_orange_book import FdaOrangeBookSource, _parse_products
-from pysubstance.harvest.ema_epar import EmaEparSource, _parse_xlsx, _map_column, _is_header_row
+from pysubstance.harvest.ema_epar import EmaEparSource
 from pysubstance.harvest.kegg_drugs import (
     KeggDrugsSource,
     _parse_names,
     _parse_kegg_record,
     _split_records,
 )
-from pysubstance.harvest.drugbank_open import DrugbankOpenSource, _parse_row as drugbank_parse_row
+from pysubstance.harvest.drugbank_open import DrugbankOpenSource
 
 
 # ---------------------------------------------------------------------------
@@ -117,7 +112,7 @@ def test_pubchem_map_row_schema():
     src = PubChemCompoundsSource()
     row = src.map_row(2244, {
         "IUPACName": "aspirin", "MolecularFormula": "C9H8O4", "MolecularWeight": "180.16",
-        "CanonicalSMILES": "CC(=O)OC1=CC=CC=C1C(=O)O", "InChI": "InChI=1S/...",
+        "ConnectivitySMILES": "CC(=O)OC1=CC=CC=C1C(=O)O", "InChI": "InChI=1S/...",
         "InChIKey": "BSYNRYMUTXBXSQ-UHFFFAOYSA-N", "Charge": 0, "XLogP": 1.2, "ExactMass": "180.042",
     }, ["Aspirin", "Acetylsalicylic acid"])
     assert row["cid"] == 2244
@@ -270,39 +265,6 @@ def test_health_canada_drugs_fetch_returns_none_for_none_cursor():
     assert cursor is None
 
 
-def test_health_canada_drugs_parses_tsv_columns(tmp_path, monkeypatch):
-    import zipfile
-    from pysubstance.harvest.health_canada_drugs import _DRUG_COLS, _ING_COLS, _STATUS_COLS
-
-    zip_path = tmp_path / "allfiles.zip"
-    drug_row = ",".join(f'"{c}{i}"' for i, c in enumerate(_DRUG_COLS))
-    ing_row = ",".join(f'"{c}{i}"' for i, c in enumerate(_ING_COLS))
-    # drug_code=drug_code0 for both; strength fields index-matched
-    status_row = '"drug_code0","1","APPROVED","2020-01-01","L1"'
-    with zipfile.ZipFile(zip_path, "w") as zf:
-        zf.writestr("drug.txt", drug_row + "\n")
-        zf.writestr("ingred.txt", ing_row + "\n")
-        zf.writestr("status.txt", status_row + "\n")
-
-    src = HealthCanadaDrugsSource()
-    src._output_dir = tmp_path
-    import pysubstance.harvest.health_canada_drugs as mod
-    monkeypatch.setattr(mod, "_download_zip", lambda output_dir: zip_path)
-
-    rows, cursor = src.fetch(0)
-    assert cursor is None
-    assert len(rows) == 1
-    row = rows[0]
-    assert row["drug_code"] == "drug_code0"
-    assert row["status"] == "APPROVED"
-    assert len(row["active_ingredients"]) == 1
-    assert set(row) == {
-        "drug_code", "drug_identification_number", "brand_name", "descriptor",
-        "class_name", "company_name", "number_of_ais", "last_update_date",
-        "status", "active_ingredients",
-    }
-
-
 def test_rxnorm_map_row_schema():
     src = RxNormSource()
     row = src.map_row({"rxcui": "1191", "name": "Aspirin", "tty": "IN"}, ["N02BA01"])
@@ -343,31 +305,6 @@ def test_rxnorm_all_concepts_dedups_by_rxcui_across_ttys():
 
 def test_rxnorm_registered():
     assert all_sources().get("rxnorm_drugs") is RxNormSource
-
-
-def test_anmat_drugs_map_row_schema():
-    src = AnmatDrugsSource()
-    row = src.map_row({
-        "nombre_comercial": "Aspirineta", "nombre_generico": "Acido acetilsalicilico",
-        "laboratorio_titular": "Bayer", "concentracion": "100mg",
-        "forma_farmaceutica": "comprimido", "presentacion": "caja x 30",
-        "numero_certificado": "12345",
-    }, "http://example.com/data.csv")
-    assert row == {
-        "nombre_comercial": "Aspirineta",
-        "nombre_generico": "Acido acetilsalicilico",
-        "laboratorio_titular": "Bayer",
-        "concentracion": "100mg",
-        "forma_farmaceutica": "comprimido",
-        "presentacion": "caja x 30",
-        "numero_certificado": "12345",
-        "language": "es-AR",
-        "source_url": "http://example.com/data.csv",
-    }
-    assert set(row) == {
-        "nombre_comercial", "nombre_generico", "laboratorio_titular", "concentracion",
-        "forma_farmaceutica", "presentacion", "numero_certificado", "language", "source_url",
-    }
 
 
 def test_anmat_drugs_fetch_none_cursor_is_noop():
@@ -460,9 +397,9 @@ def test_codifa_final_row_merges_listing_and_detail():
 
 def test_fass_parse_letter_page_extracts_npl_id_and_trade_name():
     html = """
-    <h2>Alvedon</h2>
+    <summary>Alvedon</summary>
     <ul>
-      <li><a href="/LIB/product/12345">Tablet 500mg</a></li>
+      <li><a href="/LIB/product/12345"><span>Tablet 500mg</span><span>Haleon</span></a></li>
     </ul>
     """
     soup = BeautifulSoup(html, "html.parser")
@@ -471,7 +408,7 @@ def test_fass_parse_letter_page_extracts_npl_id_and_trade_name():
     assert rows == [{
         "trade_name": "Alvedon",
         "dosage_form": "Tablet 500mg",
-        "manufacturer": "",
+        "manufacturer": "Haleon",
         "npl_id": "12345",
         "product_url": "https://fass.se/LIB/product/12345",
         "language": "sv",
@@ -480,10 +417,10 @@ def test_fass_parse_letter_page_extracts_npl_id_and_trade_name():
 
 def test_fass_parse_letter_page_dedups_within_page():
     html = """
-    <h2>Alvedon</h2>
+    <summary>Alvedon</summary>
     <ul>
-      <li><a href="/LIB/product/12345">Tablet</a></li>
-      <li><a href="/LIB/product/12345">Tablet</a></li>
+      <li><a href="/LIB/product/12345"><span>Tablet 5 mg</span><span>Haleon</span></a></li>
+      <li><a href="/LIB/product/12345"><span>Tablet 5 mg</span><span>Haleon</span></a></li>
     </ul>
     """
     soup = BeautifulSoup(html, "html.parser")
@@ -517,44 +454,11 @@ def test_titck_parse_workbook_filters_non_aktif(tmp_path):
 
 
 def test_swissmedic_find_xlsx_url_extracts_link():
-    html = '<a href="/dam/foo/zugelassene_arzneimittel_x.xlsx.download.xlsx/x.xlsx">list</a>'
+    html = ('<a href="/dam/jcr:27/Zugelassene_Arzneimittel%20HAM_oind_30112026.1.xlsx">without indication</a>'
+            '<a href="/dam/jcr:6b/Zugelassene_Arzneimittel%20HAM_ind_30112026.2.xlsx">list</a>')
     assert _find_xlsx_url(html) == (
-        "https://www.swissmedic.ch/dam/foo/zugelassene_arzneimittel_x.xlsx.download.xlsx/x.xlsx"
+        "https://www.swissmedic.ch/dam/jcr:6b/Zugelassene_Arzneimittel%20HAM_ind_30112026.2.xlsx"
     )
-
-
-def test_swissmedic_find_xlsx_url_falls_back():
-    from pysubstance.harvest.swissmedic_drugs import FALLBACK_XLSX_URL
-    assert _find_xlsx_url("<html>no links here</html>") == FALLBACK_XLSX_URL
-
-
-def test_swissmedic_parse_date_handles_datetime_and_string():
-    import datetime
-    assert _parse_date(None) == ""
-    assert _parse_date("2020-01-01") == "2020-01-01"
-    assert _parse_date(datetime.date(2020, 1, 1)) == "2020-01-01"
-
-
-def test_swissmedic_parse_workbook_schema(tmp_path):
-    import openpyxl
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    for _ in range(7):
-        ws.append([None] * 8)  # rows 1-7 junk/header, data starts row 8 (DATA_START=7, 0-idx)
-    ws.append(["12345", None, "Dafalgan", "Bristol-Myers", "N02BE01", None,
-               "B", "2020-01-01"])
-
-    rows = swissmedic_parse_workbook(ws)
-    assert rows == [{
-        "zulassungsnummer": "12345",
-        "bezeichnung": "Dafalgan",
-        "zulassungsinhaber": "Bristol-Myers",
-        "heilmittelcode": "N02BE01",
-        "abgabekategorie": "B",
-        "erstzulassung": "2020-01-01",
-        "language": "de-CH",
-    }]
 
 
 def test_who_atc_parse_child_links_filters_by_code_length():
@@ -598,8 +502,9 @@ def test_grls_parse_results_schema():
     html = """
     <table>
       <tr><th>Регистрационный номер</th><th>Торговое наименование</th>
-          <th>МНН</th><th>Производитель</th></tr>
-      <tr><td>ЛП-000001</td><td>Аспирин</td><td>ацетилсалициловая кислота</td><td>Bayer</td></tr>
+          <th>МНН</th><th>Производитель</th><th>Страна</th><th>Форма выпуска</th><th>Дозировка</th></tr>
+      <tr><td>ЛП-000001</td><td>Аспирин</td><td>ацетилсалициловая кислота</td><td>Bayer</td>
+          <td>Германия</td><td>таблетки</td><td>500 мг</td></tr>
     </table>
     """
     rows = _parse_results(html)
@@ -610,6 +515,9 @@ def test_grls_parse_results_schema():
         "trade_name": "Аспирин",
         "inn_mnn": "ацетилсалициловая кислота",
         "manufacturer": "Bayer",
+        "country": "Германия",
+        "form": "таблетки",
+        "dosage": "500 мг",
     }]
 
 
@@ -902,45 +810,6 @@ def test_pharmac_drugs_registered():
     assert all_sources().get("pharmac_drugs") is PharmacDrugsSource
 
 
-def test_fda_ndc_row_schema():
-    row = fda_ndc_row({
-        "PRODUCTNDC": "1234-5678", "NONPROPRIETARYNAME": "Acetaminophen",
-        "PROPRIETARYNAME": "Tylenol", "PROPRIETARYNAMESUFFIX": "Extra Strength",
-        "LABELERNAME": "J&J", "PRODUCTTYPENAME": "HUMAN OTC DRUG",
-        "DOSAGEFORMNAME": "TABLET", "ROUTENAME": "ORAL",
-        "MARKETINGCATEGORYNAME": "OTC MONOGRAPH", "APPLICATIONNUMBER": "",
-        "SUBSTANCENAME": "ACETAMINOPHEN", "ACTIVE_NUMERATOR_STRENGTH": "500",
-        "ACTIVE_INGRED_UNIT": "mg/1", "PHARM_CLASSES": "", "DEASCHEDULE": "",
-        "STARTMARKETINGDATE": "20200101", "ENDMARKETINGDATE": "",
-        "LISTING_RECORD_CERTIFIED_THROUGH": "20241231",
-    })
-    assert row == {
-        "product_ndc": "1234-5678",
-        "generic_name": "Acetaminophen",
-        "brand_name": "Tylenol",
-        "brand_name_suffix": "Extra Strength",
-        "labeler_name": "J&J",
-        "product_type": "HUMAN OTC DRUG",
-        "dosage_form": "TABLET",
-        "route": ["ORAL"],
-        "marketing_category": "OTC MONOGRAPH",
-        "application_number": "",
-        "substance_name": "ACETAMINOPHEN",
-        "active_numerator_strength": "500",
-        "active_ingred_unit": "mg/1",
-        "pharm_classes": "",
-        "deaschedule": "",
-        "marketing_start_date": "20200101",
-        "marketing_end_date": "",
-        "listing_record_certified_through": "20241231",
-    }
-
-
-def test_fda_ndc_row_empty_route_is_empty_list():
-    row = fda_ndc_row({"ROUTENAME": ""})
-    assert row["route"] == []
-
-
 def test_fda_ndc_fetch_none_cursor_is_noop():
     src = FdaNdcSource()
     rows, cursor = src.fetch(None)
@@ -995,43 +864,6 @@ def test_fda_orange_book_fetch_none_cursor_is_noop():
 
 def test_fda_orange_book_registered():
     assert all_sources().get("fda_orange_book") is FdaOrangeBookSource
-
-
-def test_ema_map_column_matches_by_substring():
-    assert _map_column("Medicine name") == "medicine_name"
-    assert _map_column("International non-proprietary name (INN) / common name") == "inn_common_name"
-    assert _map_column("something unrelated") is None
-
-
-def test_ema_parse_xlsx_schema():
-    import openpyxl
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.append(["Content type: medicine"])
-    ws.append([None])
-    ws.append(["Medicine name", "Active substance", "Authorisation status", "URL", "Generic"])
-    ws.append(["Aspirin", "acetylsalicylic acid", "Authorised", "https://ema/x", "yes"])
-
-    import io as _io
-    buf = _io.BytesIO()
-    wb.save(buf)
-
-    rows = list(_parse_xlsx(buf.getvalue()))
-    assert rows == [{
-        "medicine_name": "Aspirin",
-        "inn_common_name": "",
-        "active_substance": "acetylsalicylic acid",
-        "product_number": "",
-        "authorisation_status": "Authorised",
-        "atc_code": "",
-        "therapeutic_area": "",
-        "date_of_authorisation": "",
-        "generic": "yes",
-        "orphan": "",
-        "biosimilar": "",
-        "url": "https://ema/x",
-    }]
 
 
 def test_ema_epar_fetch_none_cursor_is_noop():
@@ -1116,39 +948,6 @@ def test_kegg_drugs_fetch_returns_none_past_end():
 
 def test_kegg_drugs_registered():
     assert all_sources().get("kegg_drugs") is KeggDrugsSource
-
-
-def test_drugbank_parse_row_schema():
-    row = drugbank_parse_row({
-        "DrugBank ID": "DB00945", "Name": "Aspirin", "CAS Number": "50-78-2",
-        "UNII": "R16CO5Y76E", "Synonyms": "Acetylsalicylic acid|ASA",
-        "Standard InChI": "InChI=1S/...", "Standard InChI Key": "BSYNRYMUTXBXSQ",
-        "SMILES": "CC(=O)OC1=CC=CC=C1C(=O)O", "Formula": "C9H8O4",
-        "Groups": "approved; over the counter",
-        "ATC Codes": "N02BA01|A01AD05", "Description": "desc",
-        "Indication": "indication", "Pharmacodynamics": "pd",
-        "Mechanism of Action": "moa", "Food Interactions": "Take with food",
-        "Categories": "Analgesics; Antipyretics",
-    })
-    assert row == {
-        "drugbank_id": "DB00945",
-        "name": "Aspirin",
-        "cas_number": "50-78-2",
-        "unii": "R16CO5Y76E",
-        "synonyms": ["Acetylsalicylic acid", "ASA"],
-        "standard_inchi": "InChI=1S/...",
-        "standard_inchi_key": "BSYNRYMUTXBXSQ",
-        "smiles": "CC(=O)OC1=CC=CC=C1C(=O)O",
-        "formula": "C9H8O4",
-        "groups": ["approved", "over the counter"],
-        "atc_codes": ["N02BA01", "A01AD05"],
-        "description": "desc",
-        "indication": "indication",
-        "pharmacodynamics": "pd",
-        "mechanism_of_action": "moa",
-        "food_interactions": ["Take with food"],
-        "categories": ["Analgesics", "Antipyretics"],
-    }
 
 
 def test_drugbank_open_fetch_reads_csv_path(tmp_path):

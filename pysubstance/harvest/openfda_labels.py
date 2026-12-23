@@ -95,12 +95,12 @@ class OpenFDALabels(PartitionedJSONSource):
 
     def map_row(self, r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Map a label. A field that the label does not have is null."""
-        need_keys(self.name, r, ["set_id", "id", "effective_time", "openfda"])
+        need_keys(self.name, r, ["set_id", "id", "openfda"])
         openfda = r["openfda"]
         return {
             "set_id": r["set_id"],
             "id": r["id"],
-            "effective_time": r["effective_time"],
+            "effective_time": r.get("effective_time"),
             **{field: (openfda.get(key) or [None])[0] for field, key in _FIRST.items()},
             **{field: openfda.get(key) for field, key in _LISTS.items()},
             **{field: " ".join(r[key]) if r.get(key) else None for field, key in _SECTIONS.items()},
@@ -109,7 +109,7 @@ class OpenFDALabels(PartitionedJSONSource):
     def fetch(self, cursor: Dict[str, int]) -> Page:
         rows, next_cursor = super().fetch(cursor)
         if next_cursor is None:
-            need_seen(self, rows, [*_FIRST, *_LISTS, *_SECTIONS])
+            need_seen(self, rows, ["effective_time", *_FIRST, *_LISTS, *_SECTIONS])
         return rows, next_cursor
 
 

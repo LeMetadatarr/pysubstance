@@ -69,7 +69,7 @@ _DRUG_COLS = [
     "last_update_date", "ai_group_no", "class_f", "brand_name_f", "descriptor_f",
 ]
 _DRUG_FORMS = {
-    0: r"\d+", 1: r"|CAT.*", 2: "|".join(_CLASSES), 3: r"\d{8}", 4: r".+", 6: r"Y|N",
+    0: r"\d+", 1: r"|.*[A-Z]{2}.*", 2: "|".join(_CLASSES), 3: r"\d{8}", 4: r".+", 6: r"Y|N",
     7: r"|[A-Z]?\d+", 8: r"\d+", 9: _DATE, 10: r"\d{10}", 11: "|".join(_CLASSES.values()),
 }
 _ING_COLS = [
