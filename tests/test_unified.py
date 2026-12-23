@@ -229,6 +229,51 @@ def test_label_that_is_not_certain_makes_the_flag_unknown(build, inn, found):
         {"source": "openfda_labels", "value": True, "name": name, "labels": ["L1", "L2"]}]
 
 
+#: The field of real labels that have no name field, cut after the first product.
+CLOPIDOGREL = ("Plavix clopidogrel bisulfate clopidogrel bisulfate clopidogrel castor oil hydroxypropyl cellulose mannitol "
+               "cellulose, microcrystalline polyethylene glycol 6000 ferric oxide red lactose monohydrate titanium "
+               "dioxide triacetin carnauba wax biconvex 75;1171")
+THYROID = ("NP Thyroid 120 LEVOTHYROXINE, LIOTHYRONINE CALCIUM STEARATE DEXTROSE MONOHYDRATE MINERAL OIL LEVOTHYROXINE "
+           "LEVOTHYROXINE LIOTHYRONINE LIOTHYRONINE BROWN AP;328")
+
+
+@pytest.mark.parametrize("inn, listed, name", [
+    ("CLOPIDOGREL", CLOPIDOGREL, "clopidogrel"),
+    ("CLOPIDOGREL BISULFATE", CLOPIDOGREL, "clopidogrel bisulfate"),
+    ("CLOPIDOGREL HYDROCHLORIDE", CLOPIDOGREL, "clopidogrel"),  # another salt
+    ("LIOTHYRONINE", THYROID, "liothyronine"),
+    ("CELLULOSE, MICROCRYSTALLINE", CLOPIDOGREL, "cellulose microcrystalline"),  # it can be an inactive ingredient
+])
+def test_warning_of_a_label_without_a_name_field_makes_the_flag_unknown(build, labels_end, inn, listed, name):
+    labels_end()
+    plain = label(inn, **PLAIN)
+    nameless = [label(number=f"L{i}", spl_product_data_elements=listed) for i in range(12)]
+    row = build(chembl_drugs=[chembl(inn, **SAFE)], openfda_labels=[plain, *nameless])[inn]
+    assert row["black_box_warning"] is None
+    found, = row["conflicts"]["black_box_warning"]
+    assert (found["value"], found["source"], found["name"], found["labels"][0]) == (True, "openfda_labels", name, "L0")
+    assert len(found["labels"]) == 10
+
+
+@pytest.mark.parametrize("inn, more", [
+    ("CLOPIDOGREL", {**PLAIN, "spl_product_data_elements": CLOPIDOGREL}),  # no warning
+    ("CALCIUM", {"spl_product_data_elements": THYROID}),  # a part of the name of a salt
+    ("CASTOR", {"spl_product_data_elements": CLOPIDOGREL.replace("castor", "")}),
+    ("CLOPIDOGREL", {}),  # a harvest without the field
+])
+def test_label_without_a_name_field_that_does_not_warn_of_the_substance(build, labels_end, inn, more):
+    labels_end()
+    row = build(chembl_drugs=[chembl(inn, **SAFE)], openfda_labels=[label(inn, **PLAIN), label(number="L2", **more)])[inn]
+    assert (row["black_box_warning"], row["conflicts"]) == (False, {})
+
+
+def test_warning_of_a_label_with_a_name_stays_true(build, labels_end):
+    labels_end()
+    row = build(chembl_drugs=[chembl("CLOPIDOGREL", **SAFE)], openfda_labels=[
+        label(number="L2", spl_product_data_elements=CLOPIDOGREL), label("CLOPIDOGREL")])["CLOPIDOGREL"]
+    assert (row["black_box_warning"], row["conflicts"]) == (True, {})
+
+
 @pytest.mark.parametrize("inn", ["CHLORIDE", "SODIUM", "ASPIRIN"])
 def test_label_of_another_substance_changes_nothing(build, inn):
     row = build(chembl_drugs=[chembl(inn, **SAFE)], openfda_labels=[label("SODIUM CHLORIDE"), label("IBUPROFEN")])[inn]
@@ -470,6 +515,13 @@ def test_absent_harvests_are_named(build, tmp_path):
     assert (manifest["boxed_warning_labels_without_a_name"], manifest["boxed_warning_labels_of_no_row"]) == (1, 1)
 
 
+def test_a_label_with_ingredients_is_not_one_without_a_name(build, tmp_path):
+    build(chembl_drugs=[chembl("CLOPIDOGREL")], openfda_labels=[
+        label(spl_product_data_elements=CLOPIDOGREL), label(spl_product_data_elements="ZZZ"), label()])
+    manifest = json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())
+    assert (manifest["boxed_warning_labels_without_a_name"], manifest["boxed_warning_labels_of_no_row"]) == (1, 1)
+
+
 def test_whole_build_is_marked_complete(build, tmp_path):
     row = build(**{n: [] for n in unified.SOURCES if n != "chembl_drugs"}, chembl_drugs=[chembl("AAA")])["AAA"]
     assert row["incomplete_sources"] == {}
@@ -551,6 +603,9 @@ def test_joining_long_label_names_is_fast():
     start = time.perf_counter()
     for i in range(20_000):
         warnings.add({"substance_name": [f"DRUG{i % 2000} a b c d e f g h N{i}"], "boxed_warning": ""})
+    listed = " ".join(f"DRUG{i} a b c d e f g h" for i in range(200))
+    for i in range(2_000):
+        warnings.add({"boxed_warning": "W", "set_id": str(i), "spl_product_data_elements": f"{listed} N{i}"})
     assert time.perf_counter() - start < 30
 
 

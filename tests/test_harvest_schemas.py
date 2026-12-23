@@ -79,8 +79,10 @@ def test_openfda_map_row_flattens_openfda_block():
         },
         "indications_and_usage": ["pain", "fever"],
         "warnings": ["do not exceed"],
+        "spl_product_data_elements": ["Tylenol acetaminophen ACETAMINOPHEN ACETAMINOPHEN TALC"],
     }
     row = src.map_row(rec)
+    assert row["spl_product_data_elements"] == "Tylenol acetaminophen ACETAMINOPHEN ACETAMINOPHEN TALC"
     assert row["set_id"] == "abc-123"
     assert row["brand_name"] == "Tylenol"          # _first: list -> scalar
     assert row["generic_name"] == "acetaminophen"
