@@ -554,11 +554,56 @@ def test_joining_long_label_names_is_fast():
     assert time.perf_counter() - start < 30
 
 
-@pytest.mark.xfail(strict=True, reason="issue 12: heilmittelcode is a category, and the harvest has no ATC code")
 def test_swiss_product_joins_by_its_atc_code(build):
     row = build(chembl_drugs=[chembl("AAA", atc_classifications=["N02BE01"])], swissmedic_drugs=[
         {"zulassungsnummer": "7", "bezeichnung": "B", "heilmittelcode": "Synthetikum", "atc_code": "N02BE01"}])["AAA"]
     assert row["country_ids"] == {"CH": ["7"]}
+
+
+#: Substances and ATC codes of the Swissmedic list.
+@pytest.mark.parametrize("substances, code, molecules, joined", [
+    ("leflunomidum", "L04AK01", {"LEFLUNOMIDE": ["L04AK01"]}, "LEFLUNOMIDE"),
+    ("oxycodoni hydrochloridum", "N02AA05", {"OXYCODONE": ["N02AA05"]}, "OXYCODONE"),
+    ("acidum tranexamicum", "B02AA02", {"TRANEXAMIC ACID": ["B02AA02"]}, "TRANEXAMIC ACID"),
+    ("natrii valproas", "N03AG01", {"VALPROIC ACID": ["N03AG01"]}, "VALPROIC ACID"),
+    # Two rows share the code: a salt and its substance, two salts, two substances.
+    ("olanzapinum", "N05AH03", {"OLANZAPINE PAMOATE": ["N05AH03"], "OLANZAPINE": ["N05AH03"]}, "OLANZAPINE"),
+    ("morphinum", "N02AA01", {"MORPHINE SULFATE": ["N02AA01"], "MORPHINE HYDROCHLORIDE": ["N02AA01"]}, None),
+    ("epoetinum beta", "B03XA01", {"EPOETIN ALFA": ["B03XA01"], "EPOETIN BETA": ["B03XA01"]}, "EPOETIN BETA"),
+    # The code is of a group, and ChEMBL has it at one member.
+    ("epoetinum alfa", "B03XA01", {"EPOETIN BETA": ["B03XA01"]}, None),
+    ("bupivacaini hydrochloridum", "N01BB10", {"LEVOBUPIVACAINE": ["N01BB10"]}, None),
+    # The code of a combination can also stand at one of its substances.
+    ("oxycodoni hydrochloridum, naloxoni hydrochloridum anhydricum", "N02AA55", {"OXYCODONE": ["N02AA55"]}, None),
+    ("", "", {"AAA": []}, None),
+    (None, None, {"AAA": []}, None),
+])
+def test_swiss_substance_must_be_that_of_the_row(build, substances, code, molecules, joined):
+    rows = build(chembl_drugs=[chembl(n, i, atc_classifications=c) for i, (n, c) in enumerate(molecules.items())],
+                 swissmedic_drugs=[{"zulassungsnummer": "7", "bezeichnung": "B", "atc_code": code,
+                                    "wirkstoffe": substances}])
+    assert {n: r["country_ids"] for n, r in rows.items()} == {n: {"CH": ["7"]} if n == joined else {} for n in rows}
+
+
+def test_swiss_product_joins_by_a_synonym_of_the_row(build):
+    row = build(chembl_drugs=[chembl("ALBUTEROL", atc_classifications=["R03AC02"], synonyms=[syn("Salbutamol")])],
+                swissmedic_drugs=[{"zulassungsnummer": "7", "bezeichnung": "B", "atc_code": "R03AC02",
+                                   "wirkstoffe": "salbutamolum"}])["ALBUTEROL"]
+    assert (row["country_ids"], row["brand_names"]) == ({"CH": ["7"]}, ["B"])
+
+
+def test_swiss_combination_joins_the_row_of_its_atc_code(build):
+    rows = build(chembl_drugs=[chembl("OXYCODONE", atc_classifications=["N02AA55"])],
+                 who_atc=[{"atc_code": "N02AA55", "name": "oxycodone and naloxone"}],
+                 swissmedic_drugs=[{"zulassungsnummer": "7", "bezeichnung": "B", "atc_code": "N02AA55",
+                                    "wirkstoffe": "oxycodoni hydrochloridum, naloxoni hydrochloridum anhydricum"}])
+    assert (rows["OXYCODONE"]["country_ids"], rows["oxycodone and naloxone"]["country_ids"]) == ({}, {"CH": ["7"]})
+
+
+def test_older_swiss_harvest_without_an_atc_code_still_builds(build):
+    row = build(chembl_drugs=[chembl("AAA")], swissmedic_drugs=[
+        {"zulassungsnummer": "7", "bezeichnung": "B", "heilmittelcode": "Synthetikum"}])["AAA"]
+    assert row["country_ids"] == {}
 
 
 #: Substance names, ATC fields and ChEMBL codes of real records.
