@@ -322,10 +322,88 @@ def test_different_identifiers_and_codes_stay_visible(build):
                 who_atc=[{"atc_code": "C01AA03", "name": "aaa"}],
                 kegg_drugs=[{"kegg_id": "D1", "names": ["Aaa"], "formula": ""},
                             {"kegg_id": "D2", "names": ["Aaa"], "formula": "H2O"}])["AAA"]
-    assert (row["rxcui"], row["kegg_id"], row["molecular_formula"]) == ("1", "D1", "H2O")
+    assert (row["rxcui"], row["kegg_id"], row["molecular_formula"]) == ("1", "D1", None)
     assert row["atc_codes"] == ["A01AA01", "C01AA03"]
     assert {f: [c["value"] for c in found] for f, found in row["conflicts"].items()} == {
-        "rxcui": ["1", "2"], "kegg_id": ["D1", "D2"], "atc_codes": ["B01AA02"]}
+        "rxcui": ["1", "2"], "kegg_id": ["D1", "D2"], "atc_codes": ["B01AA02"],
+        "molecular_formula": ["H2O"]}
+
+
+ASPIRIN = chembl("ASPIRIN", 25, synonyms=[syn("Acetylsalicylic acid"), syn("Acetyl salicylate")])
+#: For each source, the record with the name of the row, and one with a synonym of it.
+OWN_AND_SYNONYM = {
+    "rxnorm_drugs": [{"rxcui": "1191", "name": "aspirin", "tty": "IN", "atc_codes": ["N02BA01"]},
+                     {"rxcui": "91101", "name": "acetyl salicylate", "tty": "IN", "atc_codes": ["A01AD05"]}],
+    "kegg_drugs": [{"kegg_id": "D00109", "names": ["Aspirin"], "formula": "C9H8O4"},
+                   {"kegg_id": "D2", "names": ["Acetyl salicylate"], "formula": "C9H7O4"}],
+    "who_atc": [{"atc_code": "N02BA01", "name": "aspirin", "level4_code": "N02BA"},
+                {"atc_code": "B01AC06", "name": "acetylsalicylic acid", "level4_code": "B01AC"}],
+    "ema_epar": [{"inn_common_name": "aspirin", "atc_code": "N02BA01"},
+                 {"inn_common_name": "acetylsalicylic acid", "atc_code": "B01AC06"}],
+    "tripsit_drugs": [{"pretty_name": "Aspirin", "summary": "own"},
+                      {"pretty_name": "Acetylsalicylic acid", "summary": "synonym"}],
+    "erowid_substances": [{"name": "Aspirin", "family": "own", "description": "own"},
+                          {"name": "Acetylsalicylic acid", "family": "synonym", "description": "synonym"}],
+    "wiktionary_pronunciations": [{"term": "aspirin", "language": "en", "ipa": ["own"]},
+                                  {"term": "acetylsalicylic acid", "language": "en", "ipa": ["synonym"]}],
+    "cmu_pronunciations": [{"term": "aspirin", "arpabet": "own"},
+                           {"term": "acetylsalicylic acid", "arpabet": "synonym"}],
+}
+OWN = {
+    "rxnorm_drugs": {"rxcui": "1191", "atc_codes": ["N02BA01"]},
+    "kegg_drugs": {"kegg_id": "D00109", "molecular_formula": "C9H8O4"},
+    "who_atc": {"atc_codes": ["N02BA01"]},
+    "ema_epar": {"atc_codes": ["N02BA01"]},
+    "tripsit_drugs": {"tripsit_summary": "own"},
+    "erowid_substances": {"categories": ["own"], "tripsit_summary": "own"},
+    "wiktionary_pronunciations": {"ipa": {"en": ["own"]}},
+    "cmu_pronunciations": {"arpabet": "own"},
+}
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["own first", "synonym first"])
+@pytest.mark.parametrize("source", OWN)
+def test_the_record_with_the_name_of_the_row_wins_over_a_synonym(build, source, order):
+    row, = build(chembl_drugs=[ASPIRIN], **{source: OWN_AND_SYNONYM[source][::order]}).values()
+    assert {field: row[field] for field in OWN[source]} == OWN[source]
+    if source == "who_atc":
+        assert row["atc_hierarchy"]["level4"]["code"] == "N02BA"
+    lost = {"rxnorm_drugs": {"rxcui": "91101", "atc_codes": "A01AD05"},
+            "kegg_drugs": {"kegg_id": "D2", "molecular_formula": "C9H7O4"},
+            "who_atc": {"atc_codes": "B01AC06"}, "ema_epar": {"atc_codes": "B01AC06"},
+            "tripsit_drugs": {"tripsit_summary": "synonym"},
+            "wiktionary_pronunciations": {"ipa": ["synonym"]}, "cmu_pronunciations": {"arpabet": "synonym"}}
+    for field, value in lost.get(source, {}).items():
+        assert value in [c["value"] for c in row["conflicts"][field]]
+
+
+def test_a_code_under_the_name_of_the_row_wins_over_an_earlier_source(build):
+    row, = build(chembl_drugs=[ASPIRIN], rxnorm_drugs=OWN_AND_SYNONYM["rxnorm_drugs"][1:],
+                 who_atc=OWN_AND_SYNONYM["who_atc"][:1]).values()
+    assert row["atc_codes"] == ["N02BA01"]
+    assert row["conflicts"]["atc_codes"] == [{"source": "rxnorm_drugs", "value": "A01AD05"}]
+
+
+def test_records_under_a_synonym_fill_an_empty_row(build):
+    codes = ["A01AD05", "B01AC06", "N02BA01"]
+    row, = build(chembl_drugs=[ASPIRIN], rxnorm_drugs=[{"rxcui": "91101", "name": "acetyl salicylate", "tty": "IN"}],
+                 who_atc=[{"atc_code": c, "name": "acetylsalicylic acid", "level4_code": c[:5]} for c in codes]).values()
+    assert (row["rxcui"], row["atc_codes"], row["conflicts"]) == ("91101", codes, {})
+    assert row["atc_hierarchy"]["level4"]["code"] == "A01AD"
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_kegg_id_and_formula_come_from_one_record(build, order):
+    own, other = OWN_AND_SYNONYM["kegg_drugs"]
+    row, = build(chembl_drugs=[ASPIRIN], kegg_drugs=[{**own, "formula": ""}, other][::order]).values()
+    assert (row["kegg_id"], row["molecular_formula"]) == ("D00109", None)
+    assert [c["value"] for c in row["conflicts"]["molecular_formula"]] == ["C9H7O4"]
+
+
+def test_a_kegg_record_goes_to_the_row_that_has_its_name(build):
+    rows = build(chembl_drugs=[ASPIRIN, chembl("SALICYLATE", 2)],
+                 kegg_drugs=[{"kegg_id": "D1", "names": ["Acetyl salicylate", "Salicylate"], "formula": "X"}])
+    assert (rows["ASPIRIN"]["kegg_id"], rows["SALICYLATE"]["kegg_id"]) == (None, "D1")
 
 
 def test_status_of_a_registry_is_kept(build):
