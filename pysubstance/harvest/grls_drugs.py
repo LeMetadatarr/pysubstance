@@ -8,6 +8,9 @@ Schema per row:
   reg_number, trade_name, inn_mnn, manufacturer, country,
   form, dosage, query_letter, language, source
 
+A drug that is found with two letters is stored once: a row that differs from a
+stored one only in ``query_letter`` is left out.
+
 A failed request, a page without the search form, or a first letter without a
 drug stops the run; the next run starts at that letter.
 
@@ -17,12 +20,14 @@ Run it::
 """
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Dict, List
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 
 from pysubstance.harvest._checks import need_rows, read_table
+from pysubstance.unified import load_jsonl
 
 _SEARCH_URL = "https://grls.rosminzdrav.ru/GRLS.aspx"
 _CYRILLIC = list("абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
@@ -84,11 +89,17 @@ def _parse_results(html: str) -> List[Dict[str, Any]]:
     return []
 
 
+def _identity(row: Dict[str, Any]) -> str:
+    """All fields of a row but the letter that found it."""
+    return json.dumps({k: v for k, v in row.items() if k != "query_letter"}, sort_keys=True)
+
+
 @register
 class GrlsDrugsSource(_HttpMixin, Source):
     name = "grls_drugs"
     id_field = ""
     default_delay = 1.0
+    _output_dir = None  # set by run()
 
     user_agent = "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0"
     accept = "text/html,application/xhtml+xml"
@@ -136,10 +147,17 @@ class GrlsDrugsSource(_HttpMixin, Source):
         rows = _parse_results(r.text)
         if idx == 0:  # a few letters are in no name, but "а" is in thousands
             need_rows(self.name, rows, f"drugs for {letter!r}")
+        # read from the file, so that a resumed run knows them too
+        seen = set() if self._output_dir is None else {
+            _identity(row) for row in load_jsonl(self.name, self._output_dir)}
+        fresh = []
         for row in rows:
-            row["query_letter"] = letter
+            key = _identity(row)
+            if key not in seen:
+                seen.add(key)
+                fresh.append({**row, "query_letter": letter})
 
-        return rows, next_cursor
+        return fresh, next_cursor
 
 
 if __name__ == "__main__":

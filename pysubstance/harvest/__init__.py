@@ -75,6 +75,7 @@ def main(argv=None) -> int:
 
         pysubstance-harvest <name> [--output DIR] [--delay S] [--limit N]
         pysubstance-harvest --list
+        pysubstance-harvest --help
 
     Every module in this package is already imported (and thus registered)
     by the time this runs, since importing :mod:`pysubstance.harvest` itself
@@ -87,6 +88,15 @@ def main(argv=None) -> int:
     if not argv or argv[0] in ("--list", "-l", "list"):
         for name in sorted(all_sources()):
             print(name)
+        return 0
+
+    if argv[0] in ("--help", "-h"):
+        print("usage: pysubstance-harvest <name> [--output DIR] [--delay SECS] [--limit N]\n"
+              "                                  [--refresh] [--accept-gap] [-v]\n"
+              "       pysubstance-harvest <name> --help\n"
+              "       pysubstance-harvest --list\n\nscrapers:")
+        for name in sorted(all_sources()):
+            print(f"  {name}")
         return 0
 
     name, rest = argv[0], argv[1:]

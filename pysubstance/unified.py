@@ -12,6 +12,8 @@ warning wins over its absence, and false needs a source that states it.
 A product or a label with several substances stands in ``combinations`` of each
 of them, and gives no other field. ``incomplete_sources`` of each row, and the
 manifest beside the output, name the harvests that are absent, cut or damaged.
+A file of another package that is absent does not count: the manifest and the
+log name it.
 
 Usage:
     python -m pysubstance.unified [--output DIR] [--input DIR]
@@ -648,6 +650,12 @@ SOURCES = (
     "drugbank_open", "who_inn",
 )
 
+#: Files of :data:`SOURCES` that this package does not harvest.
+OPTIONAL_SOURCES = ("tripsit_drugs", "erowid_substances", "wiktionary_pronunciations", "cmu_pronunciations")
+
+#: Why a source is incomplete, in the words of the manifests of harvestkit.
+_REASONS = {"absent": "not started", "cut": "stopped", "damaged": "damaged"}
+
 
 def _write(path: Path, text_lines):
     """Replace ``path`` in one step, so a killed run leaves the earlier file."""
@@ -664,13 +672,20 @@ def _write(path: Path, text_lines):
 def build(cache_dir: Path, output_dir: Path):
     """Fold the harvests in ``cache_dir`` into ``unified_drugs.jsonl`` and its manifest.
 
-    A harvest that is absent, cut or damaged gives a warning, and stands in
-    ``incomplete_sources``.
+    A harvest that is absent, cut or damaged stands in ``incomplete_sources``;
+    a cut or damaged one also gives a warning. A file of
+    :data:`OPTIONAL_SOURCES` that is absent does not: the manifest and the log
+    name it.
     """
     incomplete = {}
+    missing_optional = []
     for name in SOURCES:
         if not (cache_dir / f"{name}.jsonl").exists():
-            incomplete[name] = "absent"
+            if name in OPTIONAL_SOURCES:
+                missing_optional.append(name)
+                print(f"  [INFO] {name}: no file, and this package does not harvest it")
+            else:
+                incomplete[name] = "absent"
         elif not _is_complete(name, cache_dir):
             incomplete[name] = "cut"
             print(f"  [WARN] {name}: the harvest did not reach its end, only a part is used", file=sys.stderr)
@@ -1054,11 +1069,20 @@ def build(cache_dir: Path, output_dir: Path):
         "rows": len(rows_out),
         "complete": not incomplete,
         "incomplete_sources": incomplete,
+        "missing_optional_sources": missing_optional,
+        # The form that harvestkit.publish reads.
+        "dataset": "unified_drugs",
+        "state": "partial" if incomplete else "complete",
+        "sources": {name: {"state": "partial", "reason": _REASONS[incomplete[name]]}
+                    if name in incomplete else {"state": "complete"}
+                    for name in SOURCES if name not in missing_optional},
         "damaged_lines": damaged,
         "boxed_warning_labels_without_a_name": warnings.nameless,
         "boxed_warning_labels_of_no_row": warnings.unknown,
     }
-    _write(output_dir / "unified_drugs.manifest.json", [json.dumps(manifest, indent=2) + "\n"])
+    # The second name is that of earlier versions, for the programs that read it.
+    for name in ("unified_drugs_manifest.json", "unified_drugs.manifest.json"):
+        _write(output_dir / name, [json.dumps(manifest, indent=2) + "\n"])
 
     # ------------------------------------------------------------------
     # Stats
