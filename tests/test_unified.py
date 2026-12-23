@@ -373,10 +373,19 @@ def test_the_record_with_the_name_of_the_row_wins_over_a_synonym(build, source, 
     lost = {"rxnorm_drugs": {"rxcui": "91101", "atc_codes": "A01AD05"},
             "kegg_drugs": {"kegg_id": "D2", "molecular_formula": "C9H7O4"},
             "who_atc": {"atc_codes": "B01AC06"}, "ema_epar": {"atc_codes": "B01AC06"},
-            "tripsit_drugs": {"tripsit_summary": "synonym"},
-            "wiktionary_pronunciations": {"ipa": ["synonym"]}, "cmu_pronunciations": {"arpabet": "synonym"}}
+            "tripsit_drugs": {"tripsit_summary": "synonym"}}
     for field, value in lost.get(source, {}).items():
         assert value in [c["value"] for c in row["conflicts"][field]]
+
+
+@pytest.mark.parametrize("with_own", [False, True])
+def test_a_pronunciation_stays_at_its_word(build, with_own):
+    sources = ("wiktionary_pronunciations", "cmu_pronunciations")
+    row, = build(chembl_drugs=[ASPIRIN], **{s: OWN_AND_SYNONYM[s][0 if with_own else 1:] for s in sources}).values()
+    assert (row["ipa"], row["arpabet"]) == (({"en": ["own"]}, "own") if with_own else ({}, None))
+    assert row["synonym_pronunciations"] == {
+        "acetylsalicylic acid": {"ipa": {"en": ["synonym"]}, "arpabet": "synonym"}}
+    assert row["conflicts"] == {}
 
 
 def test_a_code_under_the_name_of_the_row_wins_over_an_earlier_source(build):
@@ -529,7 +538,8 @@ def test_the_last_summary_and_the_first_alias_of_tripsit_stay(build):
     rows = build(tripsit_drugs=[{**row, "pretty_name": "AAA"}, {**row, "pretty_name": "BBB"},
                                 {"pretty_name": "AAA", "summary": "two"}],
                  cmu_pronunciations=[{"term": "shared", "arpabet": "X"}])
-    assert (rows["AAA"]["tripsit_summary"], rows["AAA"]["arpabet"], rows["BBB"]["arpabet"]) == ("two", "X", None)
+    assert rows["AAA"]["tripsit_summary"] == "two"
+    assert [r["synonym_pronunciations"] for r in rows.values()] == [{"shared": {"arpabet": "X"}}, {}]
     assert [c["value"] for c in rows["AAA"]["conflicts"]["tripsit_summary"]] == ["two", "one"]
 
 
