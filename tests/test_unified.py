@@ -531,6 +531,8 @@ OPTIONAL = ("tripsit_drugs", "erowid_substances", "wiktionary_pronunciations", "
 
 
 def test_absent_harvests_are_named(build, tmp_path):
+    for name in ("chembl_drugs", "openfda_labels"):
+        checkpoint(tmp_path / "in", name)
     row = build(chembl_drugs=[chembl("AAA")], openfda_labels=[label(), label("ZZZ")])["AAA"]
     manifest = json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())
     assert row["incomplete_sources"] == manifest["incomplete_sources"] == {
@@ -547,6 +549,8 @@ def test_a_label_with_ingredients_is_not_one_without_a_name(build, tmp_path):
 
 
 def test_whole_build_is_marked_complete(build, tmp_path):
+    for name in unified.SOURCES:
+        checkpoint(tmp_path / "in", name)
     row = build(**{n: [] for n in unified.SOURCES if n != "chembl_drugs"}, chembl_drugs=[chembl("AAA")])["AAA"]
     assert row["incomplete_sources"] == {}
     assert json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())["complete"] is True
@@ -886,7 +890,7 @@ def test_harvestkit_sees_that_a_build_is_partial(build, tmp_path):
 
 
 def test_a_build_without_the_files_of_other_packages_is_complete(build, tmp_path, capsys):
-    build(**{n: [] for n in unified.SOURCES if n not in (*OPTIONAL, "chembl_drugs")}, chembl_drugs=[chembl("AAA")])
+    build(**whole(tmp_path, chembl_drugs=[chembl("AAA")]))
     manifest = json.loads((tmp_path / "out" / "unified_drugs_manifest.json").read_text())
     assert (manifest["complete"], manifest["state"]) == (True, "complete")
     assert manifest["missing_optional_sources"] == list(OPTIONAL)
@@ -905,12 +909,12 @@ def checkpoint(folder, name, cursor=None, **fields):
     (folder / f"{name}_checkpoint.json").write_text(json.dumps({"cursor": cursor, **fields}))
 
 
-OWN = [n for n in unified.SOURCES if n not in OPTIONAL]
+HARVESTED = [n for n in unified.SOURCES if n not in OPTIONAL]
 
 
 def whole(tmp_path, **rows):
     """The harvests of this package, each at its end. Returns the arguments of the build."""
-    harvests = {n: rows.get(n, []) for n in OWN}
+    harvests = {n: rows.get(n, []) for n in HARVESTED}
     for name, lines in harvests.items():
         checkpoint(tmp_path / "in", name, size=sum(len(json.dumps(r)) + 1 for r in lines))
     return harvests
@@ -926,10 +930,10 @@ def test_a_folder_with_each_checkpoint_at_its_end_is_complete(build, tmp_path):
 
 
 def test_empty_files_without_a_checkpoint_are_not_complete(build, tmp_path):
-    build(**{n: [] for n in OWN})
+    build(**{n: [] for n in HARVESTED})
     manifest = manifest_of(tmp_path)
     assert manifest["complete"] is False
-    assert manifest["incomplete_sources"] == {n: "no_checkpoint" for n in OWN}
+    assert manifest["incomplete_sources"] == {n: "no_checkpoint" for n in HARVESTED}
     assert manifest["sources"]["who_atc"] == {"state": "partial", "reason": "no checkpoint"}
     assert "who_atc: no checkpoint" in why_partial("unified_drugs", tmp_path / "out")
 

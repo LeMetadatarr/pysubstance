@@ -66,7 +66,7 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 | `categories` | list of strings | Psychoactive or therapeutic categories. |
 | `tripsit_summary` | string or null | Harm-reduction summary when available. |
 | `conflicts` | object | Field name to the list of values that the sources do not agree on. Each item has `source` and `value`. When two ChEMBL molecules have one name, the last one fills the row. A record with the name of the row wins over one that came through a synonym. |
-| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). An absent file of `tripsit_drugs`, `erowid_substances`, `wiktionary_pronunciations` or `cmu_pronunciations` is not named: this package does not harvest them. Empty when the build had every other source. |
+| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end, lost rows, or the file has fewer bytes than its checkpoint records), `no_checkpoint` (no checkpoint beside the file, so it may hold only a part), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). An absent file of `tripsit_drugs`, `erowid_substances`, `wiktionary_pronunciations` or `cmu_pronunciations` is not named: this package does not harvest them. Empty when the build had every other source. |
 
 A combination product gives no brand name, identifier or warning to its single substances. It stands in their `combinations`, and in a row of its own when a source has one for the combination, for example EMA.
 
@@ -108,7 +108,7 @@ A label is joined on `substance_name` and UNII first, then on `generic_name` wit
 
 ### `unified_drugs_manifest.json`
 
-The build writes this file beside the dataset, and the same content as `unified_drugs.manifest.json`, the name of earlier versions. It has `state` and `sources` in the form that `harvestkit.publish` reads, `missing_optional_sources`, the number of `rows`, `complete` (boolean), `incomplete_sources`, `damaged_lines` (for each source, how many lines were skipped and how many had bytes that are not UTF-8), and two counts of labels with a boxed warning that no row shows: `boxed_warning_labels_without_a_name` and `boxed_warning_labels_of_no_row`.
+The build writes this file beside the dataset, and the same content as `unified_drugs.manifest.json`, the name of earlier versions. Before the build replaces the dataset, it writes both as partial, with the source `unified_drugs` and the reason `stopped`, so a build that was stopped is not complete. It has `state` and `sources` in the form that `harvestkit.publish` reads, `missing_optional_sources`, the number of `rows`, `complete` (boolean), `incomplete_sources`, `damaged_lines` (for each source, how many lines were skipped and how many had bytes that are not UTF-8), and two counts of labels with a boxed warning that no row shows: `boxed_warning_labels_without_a_name` and `boxed_warning_labels_of_no_row`.
 
 ## How to generate it
 
@@ -126,6 +126,8 @@ pysubstance-harvest openfda_labels --output ~/.cache/metadatarr/scrapers/
 # then fold all harvested JSONL files into one unified dataset
 python -m pysubstance.unified --output ~/.cache/metadatarr/scrapers/
 ```
+
+A harvest is whole when its checkpoint is at its end, records no loss, and records no more bytes than the file has. A file that you place by hand without a checkpoint is joined, but the build is partial. A file of the four other packages needs no checkpoint. Before you publish a folder that an older version built, build it again.
 
 `--input` names the folder of the harvested files. The default is `~/.cache/metadatarr/scrapers/`, also when `--output` names another folder. A harvest that did not reach its end is used as it is, with a warning, and the rows and the manifest name it.
 
