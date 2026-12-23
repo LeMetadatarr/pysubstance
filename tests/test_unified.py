@@ -258,7 +258,6 @@ def test_warning_of_a_label_without_a_name_field_makes_the_flag_unknown(build, l
 
 @pytest.mark.parametrize("inn, more", [
     ("CLOPIDOGREL", {**PLAIN, "spl_product_data_elements": CLOPIDOGREL}),  # no warning
-    ("CALCIUM", {"spl_product_data_elements": THYROID}),  # a part of the name of a salt
     ("FERRIC CITRATE", {"spl_product_data_elements": CLOPIDOGREL}),  # the text has ferric oxide
     ("CLOPIDOGREL", {}),  # a harvest without the field
 ])
@@ -266,6 +265,17 @@ def test_label_without_a_name_field_that_does_not_warn_of_the_substance(build, l
     labels_end()
     row = build(chembl_drugs=[chembl(inn, **SAFE)], openfda_labels=[label(inn, **PLAIN), label(number="L2", **more)])[inn]
     assert (row["black_box_warning"], row["conflicts"]) == (False, {})
+
+
+@pytest.mark.parametrize("inn, listed", [
+    ("CALCIUM", THYROID),
+    ("TROMETHAMINE", "Ketorolac Tromethamine ketorolac tromethamine KETOROLAC TROMETHAMINE KETOROLAC"),
+])
+def test_salt_of_one_word_in_a_label_with_a_warning_is_unknown_without_a_conflict(build, labels_end, inn, listed):
+    labels_end()
+    row = build(chembl_drugs=[chembl(inn, **SAFE)], openfda_labels=[
+        label(inn, **PLAIN), label(number="L2", spl_product_data_elements=listed)])[inn]
+    assert (row["black_box_warning"], row["conflicts"]) == (None, {})
 
 
 def test_warning_of_a_label_without_a_name_field_is_in_doubt_for_the_other_salts(build, labels_end):
