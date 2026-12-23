@@ -329,14 +329,18 @@ SOURCES = {
                       ("property.json", lambda t: js({"propConceptGroup": {"propConcept": t[1].records()}}))],
                      ("atc_codes", ["N02BA01"])),
     "swissmedic_drugs": ([Table(
-        ["Zulassungs-\nnummer\n\nN° d'autorisation", "Dosisstärke-nummer \n\nN° \nde dosage",
-         "Bezeichnung des Arzneimittels\n\n\nDénomination", "Zulassungsinhaberin\n\n\nTitulaire",
-         "Heilmittelcode\n\n\nCatégorie", "Abgabekategorie Dosisstärke \n\nCat. de remise",
-         "Abgabekategorie Arzneimittel\n\nCat. de remise", "Erstzulassungs-datum Arzneimittel\n\nDate",
-         "Zul.datum Dosisstärke \n\nDate"],
-        [417, 1, "Aspirin", "Bayer", "Synthetika", "B", "D", datetime(1975, 10, 24), datetime(1980, 1, 1)])],
-        [("verzeichnisse", lambda t: '<a href="/dam/jcr:6/Zugelassene_Arzneimittel%20HAM_ind_1.2.xlsx">x</a>'),
-         (".xlsx", lambda t: t[0].xlsx(*[[]] * 6))], ("erstzulassung", "1975-10-24")),
+        ["Zulassungs-\nnummer\n\nN° d'autorisation", "Dosisstärke-nummer \n\nN° de dosage",
+         "Bezeichnung des Arzneimittels\n\n\nDénomination du médicament",
+         "Zulassungsinhaberin\n\n\nTitulaire de l'autorisation", "Heilmittelcode\n\n\nCatégorie du médicament ",
+         "ATC-Code\n\n\nCode ATC", "Erstzulassungs-datum Arzneimittel\nDate de première autorisation du médicament",
+         "Zul.datum Dosisstärke \n\nDate d'autorisation du dosage",
+         "Abgabekategorie Dosisstärke \n\nCat. de remise du dosage",
+         "Abgabekategorie Arzneimittel\n\nCat. de remise du médicament",
+         "Wirkstoff(e)\n\n\nPrincipe(s) actif(s)"],
+        [417, 1, "Aspirin", "Bayer", "Synthetika", "N02BA01", datetime(1975, 10, 24), datetime(1980, 1, 1), "B", "D",
+         "acidum acetylsalicylicum"])],
+        [("verzeichnisse", lambda t: '<a href="/dam/jcr:6/Erweiterte_Arzneimittelliste%20HAM_ind_1.2.xlsx">x</a>'),
+         (".xlsx", lambda t: t[0].xlsx(*[[]] * 6))], ("atc_code", "N02BA01")),
     "titck_drugs": ([Table(["İlaç Adı", "Barkod", "ATC Kodu", "ATC Adı", "Firma Adı", "Reçete Türü", "Durumu"],
                            ["PAROL", "869", "N02BE01", "paracetamol", "ATABAY", "Normal", "Aktif"])],
                     [("dinamikmodul", lambda t: '<a href="https://x/list.xlsx">x</a>'),
@@ -501,7 +505,7 @@ def test_the_good_answer_fills_every_field(harvest, name):
     assert not empty
 
 
-CACHED = {"fda_ndc": "_fda_ndc.zip", "swissmedic_drugs": "_swissmedic_drugs.xlsx",
+CACHED = {"fda_ndc": "_fda_ndc.zip", "swissmedic_drugs": "_swissmedic_extended.xlsx",
           "pharmac_drugs": "_pharmac_drugs.xlsx", "health_canada_drugs": "_health_canada_allfiles.zip"}
 
 
