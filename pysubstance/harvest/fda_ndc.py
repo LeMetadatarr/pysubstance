@@ -2,7 +2,7 @@
 
 136k+ registered drug products with brand name, generic name, active
 ingredients, strength, dosage form, route, and packaging descriptions.
-Downloads the bulk ZIP (no rate limits), cached to
+Downloads the bulk ZIP (no rate limits) to
 ``{output_dir}/_fda_ndc.zip``, and parses the tab-delimited ``product.txt``
 inside it. Single bulk download + parse, so it is modelled as one page:
 :meth:`fetch` downloads and parses the whole file and returns
@@ -28,7 +28,7 @@ from typing import List
 
 from harvestkit.engine import Page, Source, register, run_cli
 
-from pysubstance.harvest._checks import cached_zip, need_rows, read_table
+from pysubstance.harvest._checks import fresh_zip, need_rows, read_table
 
 ZIP_URL = "https://www.accessdata.fda.gov/cder/ndctext.zip"
 PRODUCT_FILE = "product.txt"
@@ -87,7 +87,7 @@ class FdaNdcSource(Source):
             r.raise_for_status()
             return r.content
 
-        with zipfile.ZipFile(cached_zip(self.name, output_dir / "_fda_ndc.zip", download)) as z:
+        with zipfile.ZipFile(fresh_zip(self.name, output_dir / "_fda_ndc.zip", download)) as z:
             with z.open(PRODUCT_FILE) as f:
                 text = f.read().decode("utf-8", errors="replace")
 

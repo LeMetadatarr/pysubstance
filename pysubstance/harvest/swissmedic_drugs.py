@@ -8,8 +8,8 @@ Schema per row:
   zulassungsnummer, bezeichnung, zulassungsinhaber, heilmittelcode,
   abgabekategorie, erstzulassung, language
 
-Single whole-dataset fetch — the XLSX is scraped/downloaded once, cached to
-``{output_dir}/_swissmedic_drugs.xlsx`` (exactly like the original), then
+Single whole-dataset fetch — the XLSX is downloaded to
+``{output_dir}/_swissmedic_drugs.xlsx``, then
 every row is parsed and returned in one shot with ``next_cursor=None``,
 mirroring how ``who_atc`` is migrated. TLS verification is disabled,
 matching the original's ``verify=False`` + ``urllib3.disable_warnings``.
@@ -26,7 +26,7 @@ from urllib.parse import urljoin
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 
-from pysubstance.harvest._checks import cached_zip, cell, need_rows, read_table
+from pysubstance.harvest._checks import cell, fresh_zip, need_rows, read_table
 
 LISTS_PAGE = (
     "https://www.swissmedic.ch/de/therapeutic-products-lists-data/"
@@ -110,7 +110,7 @@ class SwissmedicDrugsSource(_HttpMixin, Source):
             r.raise_for_status()
             return r.content
 
-        cache_xlsx = cached_zip(self.name, output_dir / "_swissmedic_drugs.xlsx", download)
+        cache_xlsx = fresh_zip(self.name, output_dir / "_swissmedic_drugs.xlsx", download)
         wb = openpyxl.load_workbook(cache_xlsx, read_only=True, data_only=True)
         ws = wb.active
         rows = _parse_workbook(ws)

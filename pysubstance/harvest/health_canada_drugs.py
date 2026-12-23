@@ -4,7 +4,8 @@ Bilingual (English/French) drug product catalog — the only public drug
 database with systematic French brand names and Canadian-market products.
 
 Downloads the official Health Canada bulk data extract ZIP (``allfiles.zip``,
-trying several mirror URLs and falling back to the Wayback Machine), then
+trying several mirror URLs and falling back to an earlier file of the output
+folder, then to the Wayback Machine), then
 parses the flat TSV tables inside it. This is a single bulk download + parse,
 not an offset-paginated listing, so it is modelled as one page: :meth:`fetch`
 downloads and parses everything and returns ``(all_rows, None)``.
@@ -36,7 +37,7 @@ from typing import Dict, List
 
 from harvestkit.engine import Source, register, run_cli
 
-from pysubstance.harvest._checks import cached_zip, need_forms, need_share, need_zip
+from pysubstance.harvest._checks import fresh_zip, need_forms, need_share, need_zip
 
 LOG = logging.getLogger(__name__)
 
@@ -99,25 +100,34 @@ _STATUS_COLS = [
 _STATUS_FORMS = {0: r"\d+", 1: r"Y|N", 2: "|".join(map(re.escape, _STATUS_WORDS)), 3: _DATE}
 
 
-def _download_zip() -> bytes:
-    """Return the extract from the first address that has it."""
+def _get(url: str) -> bytes:
     import requests
 
     session = requests.Session()
     session.headers.update(_HEADERS)
+    r = session.get(url, timeout=(30, 300))
+    r.raise_for_status()
+    return need_zip("health_canada_drugs", r.content)
 
-    def get(url: str) -> bytes:
-        r = session.get(url, timeout=300)
-        r.raise_for_status()
-        return need_zip("health_canada_drugs", r.content)
+
+def _from_site() -> bytes:
+    """Return the extract from the first address that has it."""
+    import requests
 
     for url in _ZIP_URLS:
         try:
-            return get(url)
+            return _get(url)
         except (requests.RequestException, ValueError) as exc:
             LOG.warning("[health_canada] %s failed: %s", url, exc)
+    raise ValueError("[health_canada_drugs] no address of the site gives the extract")
 
-    # Wayback Machine: find the latest snapshot
+
+def _from_archive() -> bytes:
+    """Return the latest copy of the Wayback Machine."""
+    import requests
+
+    session = requests.Session()
+    session.headers.update(_HEADERS)
     try:
         r = session.get("http://web.archive.org/cdx/search/cdx", params={
             "url": "www.canada.ca/content/dam/hc-sc/documents/services/drug-product-database/allfiles.zip",
@@ -126,7 +136,7 @@ def _download_zip() -> bytes:
         }, timeout=20)
         r.raise_for_status()
         timestamp, original = r.json()[1]
-        data = get(f"https://web.archive.org/web/{timestamp}if_/{original}")
+        data = _get(f"https://web.archive.org/web/{timestamp}if_/{original}")
         LOG.warning("[health_canada] the official site failed; the data is the "
                     "Wayback Machine copy of %s", timestamp)
         return data
@@ -170,7 +180,7 @@ class HealthCanadaDrugsSource(Source):
             output_dir = default_output_dir()
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        with zipfile.ZipFile(cached_zip(self.name, output_dir / CACHE_NAME, _download_zip)) as zf:
+        with zipfile.ZipFile(fresh_zip(self.name, output_dir / CACHE_NAME, _from_site, _from_archive)) as zf:
             drugs = _read_table(zf, "drug.txt", _DRUG_COLS, _DRUG_FORMS)
             ingredients = _read_table(zf, "ingred.txt", _ING_COLS, _ING_FORMS)
             companies = _read_table(zf, "comp.txt", _COMPANY_COLS, _COMPANY_FORMS)

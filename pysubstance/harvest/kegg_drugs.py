@@ -6,7 +6,8 @@ required):
   1. ``GET https://rest.kegg.jp/list/drug`` -> tab-separated
      ``KEGG_ID\\tnames_raw`` list of every entry (fetched once per process
      and cached on the source instance — it's a cheap ~400 KB list, but
-     re-fetching it on every batch would be wasteful).
+     re-fetching it on every batch would be wasteful). It must have as many
+     entries as ``GET https://rest.kegg.jp/info/drug`` tells.
   2. Batches of up to 10 IDs against
      ``GET https://rest.kegg.jp/get/D00001+D00002+...`` for full flat-text
      records containing NAME, FORMULA, CLASS sections.
@@ -42,6 +43,7 @@ from harvestkit.engine import Page, Source, register, run_cli
 
 from pysubstance.harvest._checks import need_rows, need_seen
 
+INFO_URL = "https://rest.kegg.jp/info/drug"
 LIST_URL = "https://rest.kegg.jp/list/drug"
 GET_URL = "https://rest.kegg.jp/get/{ids}"
 BATCH = 10
@@ -156,7 +158,17 @@ class KeggDrugsSource(Source):
             self._kegg_session = s
         return self._kegg_session
 
+    def _count(self) -> int:
+        """The number of drugs that KEGG tells. The list has no Content-Length."""
+        r = self.session().get(INFO_URL, timeout=60)
+        r.raise_for_status()
+        found = re.search(r"^dr\s+([\d,]+) entries", r.text, re.MULTILINE)
+        if not found:
+            raise ValueError(f"[{self.name}] {INFO_URL} has no number of entries: {r.text[:120]!r}")
+        return int(found[1].replace(",", ""))
+
     def _fetch_list(self) -> List[Tuple[str, str]]:
+        count = self._count()
         r = self.session().get(LIST_URL, timeout=60)
         r.raise_for_status()
         entries = []
@@ -168,6 +180,8 @@ class KeggDrugsSource(Source):
             if len(parts) == 2:
                 entries.append((parts[0].strip(), parts[1].strip()))
         need_rows(self.name, entries, "drug list")
+        if len(entries) < count:
+            raise ValueError(f"[{self.name}] the drug list is cut: {len(entries)} of {count} entries")
         return entries
 
     def _ids(self) -> List[str]:

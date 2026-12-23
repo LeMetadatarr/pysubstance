@@ -117,7 +117,9 @@ python -m pysubstance.unified --output ~/.cache/metadatarr/scrapers/
 
 `--input` names the folder of the harvested files. The default is `~/.cache/metadatarr/scrapers/`, also when `--output` names another folder. A harvest that did not reach its end is used as it is, with a warning, and the rows and the manifest name it.
 
-The individual harvests are resumable. You can stop any harvester with Ctrl-C and rerun the same command to continue from the last checkpoint.
+The individual harvests are resumable. You can stop any harvester with Ctrl-C and rerun the same command to continue from the last checkpoint. To harvest again, delete the files that the harvester names.
+
+`fda_ndc`, `health_canada_drugs`, `pharmac_drugs` and `swissmedic_drugs` read one ZIP or workbook, and keep it in the output folder. Each new harvest downloads it again. When the site does not give it, the file in the folder is used, and a warning tells its date. So you can also place the file there by hand.
 
 ## Worth publishing on Hugging Face?
 

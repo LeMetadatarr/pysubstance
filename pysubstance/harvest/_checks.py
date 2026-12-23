@@ -12,8 +12,11 @@ import os
 import re
 import zipfile
 import zlib
+from datetime import date
 from pathlib import Path
-from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Mapping, Sequence, Union
+from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Union
+
+import requests
 
 from harvestkit.engine import deep_get
 
@@ -157,25 +160,43 @@ def _is_whole_zip(path: Path) -> bool:
         return False
 
 
-def cached_zip(source: str, path: Path, download: Callable[[], bytes]) -> Path:
-    """Return ``path``, downloaded when it is absent or damaged.
+def fresh_zip(source: str, path: Path, download: Callable[[], bytes],
+              copy: Optional[Callable[[], bytes]] = None) -> Path:
+    """Download ``path`` and return it.
 
-    The file gets its name only when it is whole, so a killed run leaves no
-    damaged file under that name.
+    When the site gives no whole file, an earlier one stands in, with a warning.
+    ``copy`` gets the file from another place, and is asked only when there is
+    no earlier file, because it can be older. The file gets its name only when
+    it is whole, so a killed run leaves no damaged file under that name.
     """
-    if path.exists():
-        if _is_whole_zip(path):
-            return path
-        LOG.warning("[%s] %s is damaged and is fetched again", source, path)
     part = path.with_name(path.name + ".part")
-    try:
-        part.write_bytes(need_zip(source, download()))
+
+    def save(data: bytes) -> None:
+        part.write_bytes(need_zip(source, data))
         if not _is_whole_zip(part):
             raise ValueError(f"[{source}] the download is cut or damaged")
         os.replace(part, path)
+
+    try:
+        save(download())
+    except (requests.RequestException, ValueError) as exc:
+        if path.exists() and _is_whole_zip(path):
+            LOG.warning("[%s] no new file (%s). The data is that of %s, saved on %s", source, exc, path,
+                        date.fromtimestamp(path.stat().st_mtime))
+        elif copy is not None:
+            save(copy())
+        else:
+            raise
     finally:
         part.unlink(missing_ok=True)
     return path
+
+
+def need_whole(source: str, response: requests.Response) -> None:
+    """Raise when fewer bytes came than the site said. urllib3 before 2 does not compare them."""
+    said = response.headers.get("Content-Length")
+    if said is not None and response.raw.tell() < int(said):
+        raise ValueError(f"[{source}] the answer is cut: {response.raw.tell()} bytes came, the Content-Length is {said}")
 
 
 def need_count(source: str, data: Any, path: str) -> int:

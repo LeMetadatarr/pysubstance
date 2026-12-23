@@ -3,7 +3,7 @@ engine.
 
 Downloads the Community Medicines sheet from the PHARMAC CPSReporting xlsx,
 yielding subsidised generic/brand medicine names. Single bulk XLSX download,
-cached to ``{output_dir}/_pharmac_drugs.xlsx`` (exactly like the original),
+saved as ``{output_dir}/_pharmac_drugs.xlsx``,
 then parsed and returned in one shot with ``next_cursor=None``.
 
 The original deduplicated on the composite key ``(chemical, presentation,
@@ -29,7 +29,7 @@ from typing import List
 
 from harvestkit.engine import Page, Source, register, run_cli
 
-from pysubstance.harvest._checks import cached_zip, need_rows, read_table
+from pysubstance.harvest._checks import fresh_zip, need_rows, read_table
 
 XLSX_URL = "https://schedule.pharmac.govt.nz/latest/CPSReporting.xlsx"
 SHEET_NAME = "Community Medicines"
@@ -86,7 +86,7 @@ class PharmacDrugsSource(Source):
             r.raise_for_status()
             return r.content
 
-        cache_xlsx = cached_zip(self.name, output_dir / "_pharmac_drugs.xlsx", download)
+        cache_xlsx = fresh_zip(self.name, output_dir / "_pharmac_drugs.xlsx", download)
         wb = openpyxl.load_workbook(cache_xlsx, read_only=True, data_only=True)
         if SHEET_NAME not in wb.sheetnames:
             available = wb.sheetnames
