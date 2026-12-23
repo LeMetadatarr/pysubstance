@@ -76,7 +76,7 @@ Other products join on the ATC field, which has a code and an English name. The 
 
 The salt rule of this step: a salt without a row of its own joins its parent substance, a salt in the ATC name must also stand in the Dutch name, and a product never joins the row of another salt. So a product of hydrocortisone sodium succinate does not join HYDROCORTISONE SODIUM PHOSPHATE. MYCOFENOLAATMOFETIL is not a salt of mycophenolic acid, so it does not join that row. A product that fails one of these checks joins no row.
 
-A Swiss product (`swissmedic_drugs`) joins on its ATC code. The row must have the code, and a name of the row must be that of the substance, which the list gives in Latin. A harvest without the fields `atc_code` and `wirkstoffe` joins no product: harvest `swissmedic_drugs` again.
+A Swiss product (`swissmedic_drugs`) has an ATC code and the Latin names of its substances. It joins the row with the name of its substance, when that row has a code of the same main group (the first three characters). Other products join the row that has the code and the name without the salt. The salt rule is the same as for the Dutch list. A product of two or more substances joins only the row of the combination with its code. A harvest without the fields `atc_code` and `wirkstoffe` joins no product: harvest `swissmedic_drugs` again.
 
 #### Find a substance
 

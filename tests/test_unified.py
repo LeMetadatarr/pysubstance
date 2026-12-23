@@ -586,8 +586,17 @@ def test_swiss_product_joins_by_its_atc_code(build):
     ("natrii picosulfas monohydricus", "A06AB08", {"SODIUM PICOSULFATE": ["A06AB08"]}, "SODIUM PICOSULFATE"),
     ("kalii chloridum", "A12BA01", {"POTASSIUM CHLORIDE": ["A12BA01"]}, "POTASSIUM CHLORIDE"),
     ("trospii chloridum", "G04BD09", {"TROSPIUM CHLORIDE": ["G04BD09"]}, "TROSPIUM CHLORIDE"),
+    ("somatropinum ADNr", "H01AC01", {"SOMATROPIN": ["H01AC01"]}, "SOMATROPIN"),
+    ("dimethylis fumaras", "L04AX07", {"DIMETHYL FUMARATE": ["L04AX07"]}, "DIMETHYL FUMARATE"),
+    ("insulinum lisprum", "A10AB04", {"INSULIN LISPRO": ["A10AB04"]}, "INSULIN LISPRO"),
+    ("mesnum", "V03AF01", {"MESNA": ["V03AF01"]}, "MESNA"),
+    ("gonadotrophinum chorionicum", "G03GA01", {"GONADOTROPIN, CHORIONIC": ["G03GA01"]}, "GONADOTROPIN, CHORIONIC"),
+    ("dexamethasoni dihydrogenophosphas", "H02AB02", {"DEXAMETHASONE": ["H02AB02"]}, "DEXAMETHASONE"),
+    # The list has old codes. Only a code of the same main group is one of the substance.
+    ("everolimusum", "L01XE10", {"EVEROLIMUS": ["L01EG02"]}, "EVEROLIMUS"),
+    ("hydrochlorothiazidum", "C09DA08", {"HYDROCHLOROTHIAZIDE": ["C03AA03"]}, None),
     # The row of another salt, or of a relative.
-    ("nandroloni decanoas", "A14AB01", {"NANDROLONE PHENPROPIONATE": ["A14AB01"]}, None),
+    ("protamini hydrochloridum", "V03AB14", {"PROTAMINE SULFATE": ["V03AB14"]}, None),
     ("sunitinibum", "L01EX01", {"SUNITINIB MALATE": ["L01EX01"]}, None),
     ("almotriptani maleas", "N02CC05", {"ALMOTRIPTAN MALATE": ["N02CC05"]}, None),
     ("dinatrii undecylenamidi monoethanolamidi sulfosuccinas", "D01AE04", {"UNDECYLENIC ACID": ["D01AE04"]}, None),
@@ -601,6 +610,21 @@ def test_swiss_substance_must_be_that_of_the_row(build, substances, code, molecu
                  swissmedic_drugs=[{"zulassungsnummer": "7", "bezeichnung": "B", "atc_code": code,
                                     "wirkstoffe": substances}])
     assert {n: r["country_ids"] for n, r in rows.items()} == {n: {"CH": ["7"]} if n == joined else {} for n in rows}
+
+
+def test_swiss_product_does_not_join_another_ester_that_has_the_name_of_the_parent(build):
+    rows = build(chembl_drugs=[chembl("NANDROLONE CYCLOTATE", atc_classifications=["A14AB01"], synonyms=[syn("Nandrolone")])],
+                 swissmedic_drugs=[{"zulassungsnummer": "7", "bezeichnung": "B", "atc_code": "A14AB01",
+                                    "wirkstoffe": "nandroloni decanoas"}])
+    assert rows["NANDROLONE CYCLOTATE"]["country_ids"] == {}
+
+
+def test_one_substance_with_the_code_of_a_combination_joins_no_row(build):
+    rows = build(chembl_drugs=[chembl("OXYCODONE", atc_classifications=["N02AA05"])],
+                 who_atc=[{"atc_code": "N02AA55", "name": "oxycodone and naloxone"}],
+                 swissmedic_drugs=[{"zulassungsnummer": "7", "bezeichnung": "B", "atc_code": "N02AA55",
+                                    "wirkstoffe": "oxycodoni hydrochloridum"}])
+    assert [r["country_ids"] for r in rows.values()] == [{}, {}]
 
 
 def test_swiss_product_joins_by_a_synonym_of_the_row(build):
