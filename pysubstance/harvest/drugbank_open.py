@@ -31,35 +31,39 @@ from typing import Iterator, Optional
 
 from harvestkit.engine import Page, Source, register, run_cli
 
+from pysubstance.harvest._checks import need_rows, read_table
+
 OPEN_CSV_LATEST = "https://go.drugbank.com/releases/latest/downloads/all-open-data-csv"
 
 
-def _parse_row(row: dict) -> dict:
-    return {
-        "drugbank_id": row.get("DrugBank ID", ""),
-        "name": row.get("Name", ""),
-        "cas_number": row.get("CAS Number", ""),
-        "unii": row.get("UNII", ""),
-        "synonyms": [s.strip() for s in (row.get("Synonyms") or "").split("|") if s.strip()],
-        "standard_inchi": row.get("Standard InChI", ""),
-        "standard_inchi_key": row.get("Standard InChI Key", ""),
-        "smiles": row.get("SMILES", ""),
-        "formula": row.get("Formula", ""),
-        "groups": [g.strip() for g in (row.get("Groups") or "").split(";") if g.strip()],
-        "atc_codes": [a.strip() for a in (row.get("ATC Codes") or "").split("|") if a.strip()],
-        "description": row.get("Description", ""),
-        "indication": row.get("Indication", ""),
-        "pharmacodynamics": row.get("Pharmacodynamics", ""),
-        "mechanism_of_action": row.get("Mechanism of Action", ""),
-        "food_interactions": [f.strip() for f in (row.get("Food Interactions") or "").split("|") if f.strip()],
-        "categories": [c.strip() for c in (row.get("Categories") or "").split(";") if c.strip()],
-    }
+COLUMNS = {
+    "drugbank_id": "DrugBank ID",
+    "name": "Name",
+    "cas_number": "CAS Number",
+    "unii": "UNII",
+    "synonyms": "Synonyms",
+    "standard_inchi": "Standard InChI",
+    "standard_inchi_key": "Standard InChI Key",
+    "smiles": "SMILES",
+    "formula": "Formula",
+    "groups": "Groups",
+    "atc_codes": "ATC Codes",
+    "description": "Description",
+    "indication": "Indication",
+    "pharmacodynamics": "Pharmacodynamics",
+    "mechanism_of_action": "Mechanism of Action",
+    "food_interactions": "Food Interactions",
+    "categories": "Categories",
+}
+_LISTS = {"synonyms": "|", "groups": ";", "atc_codes": "|", "food_interactions": "|", "categories": ";"}
 
 
 def _iter_csv(text: str) -> Iterator[dict]:
-    reader = csv.DictReader(io.StringIO(text))
-    for row in reader:
-        yield _parse_row(row)
+    reader = csv.reader(io.StringIO(text))
+    for row in read_table("drugbank_open", next(reader, []), reader, COLUMNS):
+        for field, separator in _LISTS.items():
+            row[field] = [v.strip() for v in row[field].split(separator) if v.strip()]
+        yield row
 
 
 @register
@@ -122,6 +126,7 @@ class DrugbankOpenSource(Source):
             text = self._download_csv()
 
         rows = list(_iter_csv(text))
+        need_rows(self.name, rows)
         return rows, None
 
 

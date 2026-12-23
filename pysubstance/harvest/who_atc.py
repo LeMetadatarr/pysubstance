@@ -33,11 +33,15 @@ Run it::
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Iterator, List, Optional, Tuple
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 
+from pysubstance.harvest._checks import need_rows, read_table
+
 BASE = "https://www.whocc.no/atc_ddd_index/"
+
+_DDD_COLUMNS = {"atc_code": "ATC code", "name": "Name", "ddd": "DDD", "uom": "U", "adm_r": "Adm.R", "note": "Note"}
 
 
 def _parse_child_links(html: str, parent_code: str) -> List[Tuple[str, str]]:
@@ -74,34 +78,14 @@ def _parse_substance_table(html: str, hierarchy: dict) -> List[dict]:
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(html, "html.parser")
-    rows = []
-    # The DDD table uses <td> for all rows (no <th>); header row contains "ATC code"
     for table in soup.select("table"):
-        all_tds = [td.get_text(strip=True) for td in table.select("td")]
-        if "ATC code" not in all_tds and "DDD" not in all_tds:
+        lines = [[td.get_text(strip=True) for td in tr.select("td")] for tr in table.select("tr")]
+        header, *lines = lines or [[]]
+        if not set(_DDD_COLUMNS.values()) & set(header):
             continue
-        for tr in table.select("tr"):
-            tds = tr.select("td")
-            if len(tds) < 4:
-                continue
-            code = tds[0].get_text(strip=True)
-            if not re.match(r"[A-Z]\d{2}[A-Z]{2}\d{2}", code):
-                continue
-            name = tds[1].get_text(strip=True)
-            ddd = tds[2].get_text(strip=True)
-            uom = tds[3].get_text(strip=True) if len(tds) > 3 else ""
-            adm_r = tds[4].get_text(strip=True) if len(tds) > 4 else ""
-            note = tds[5].get_text(strip=True) if len(tds) > 5 else ""
-            rows.append({
-                "atc_code": code,
-                "name": name,
-                "ddd": ddd,
-                "uom": uom,
-                "adm_r": adm_r,
-                "note": note,
-                **hierarchy,
-            })
-    return rows
+        return [{**row, **hierarchy} for row in read_table("who_atc", header, lines, _DDD_COLUMNS)
+                if re.fullmatch(r"[A-Z]\d{2}[A-Z]{2}\d{2}", row["atc_code"])]
+    return []
 
 
 @register
@@ -133,6 +117,9 @@ class WhoAtcSource(_HttpMixin, Source):
         params = {"code": code} if code else {}
         r = self.session().get(BASE, params=params, timeout=30)
         r.raise_for_status()
+        # Each page links to itself. A group can have no child, as V20A has none.
+        if code and f"code={code}" not in r.text:
+            raise ValueError(f"[{self.name}] the answer is not the page of {code}")
         return r.text
 
     def _walk_atc(self) -> Iterator[List[dict]]:
@@ -149,9 +136,11 @@ class WhoAtcSource(_HttpMixin, Source):
                 if name and "Guidelines" not in name and code not in {c for c, _ in root_links}:
                     root_links.append((code, name))
 
+        need_rows(self.name, root_links, "ATC groups")
         for l1_code, l1_name in root_links:
             html1 = self._get_html(l1_code)
             level2_links = _parse_child_links(html1, l1_code)
+            need_rows(self.name, level2_links, f"groups below {l1_code}")
 
             for l2_code, l2_name in level2_links:
                 html2 = self._get_html(l2_code)
@@ -172,11 +161,14 @@ class WhoAtcSource(_HttpMixin, Source):
                         rows = _parse_substance_table(html4, hierarchy)
                         if rows:
                             yield rows
+                        elif _parse_child_links(html4, l4_code):
+                            raise ValueError(f"[{self.name}] no DDD table for {l4_code}")
 
     def fetch(self, cursor: int) -> Page:
         all_rows: List[dict] = []
         for batch in self._walk_atc():
             all_rows.extend(batch)
+        need_rows(self.name, all_rows, "substances")
         return all_rows, None
 
 

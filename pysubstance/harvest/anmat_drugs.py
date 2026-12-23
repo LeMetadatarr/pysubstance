@@ -25,13 +25,30 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
+import unicodedata
 
 from harvestkit.engine import Source, register, run_cli
+
+from pysubstance.harvest._checks import need_rows, read_table
 
 API_URL = (
     "https://datos.salud.gob.ar/api/3/action/package_search"
     "?q=Vademecun+Nacional+de+Medicamentos&rows=3"
 )
+
+LOG = logging.getLogger(__name__)
+
+#: The search also finds statistics files, which have none of these.
+COLUMNS = {field: field for field in (
+    "nombre_comercial", "nombre_generico", "laboratorio_titular", "concentracion",
+    "forma_farmaceutica", "presentacion", "numero_certificado")}
+
+
+def _column(name: str) -> str:
+    """One spelling for "N° CERTIFICADO" and "numero_certificado"."""
+    plain = unicodedata.normalize("NFD", name.replace("\ufeff", "").strip().lower().replace("n°", "numero"))
+    return "".join(c for c in plain if not unicodedata.combining(c)).replace(" ", "_")
 
 
 @register
@@ -42,19 +59,6 @@ class AnmatDrugsSource(Source):
 
     def initial_cursor(self) -> int:
         return 0
-
-    def map_row(self, clean: dict, csv_url: str) -> dict:
-        return {
-            "nombre_comercial":    clean.get("nombre_comercial", ""),
-            "nombre_generico":     clean.get("nombre_generico", ""),
-            "laboratorio_titular": clean.get("laboratorio_titular", ""),
-            "concentracion":       clean.get("concentracion", ""),
-            "forma_farmaceutica":  clean.get("forma_farmaceutica", ""),
-            "presentacion":        clean.get("presentacion", ""),
-            "numero_certificado":  clean.get("numero_certificado", ""),
-            "language":            "es-AR",
-            "source_url":          csv_url,
-        }
 
     def fetch(self, cursor: int):
         if cursor is None:
@@ -92,42 +96,31 @@ class AnmatDrugsSource(Source):
         rows_out = []
 
         for csv_url in csv_urls:
+            r2 = s.get(csv_url, timeout=120, verify=False)
+            r2.raise_for_status()
             try:
-                r2 = s.get(csv_url, timeout=120, verify=False)
-                r2.raise_for_status()
-            except Exception:
-                continue
-
-            raw = r2.content
-
-            for enc in ("utf-8-sig", "utf-8", "latin-1"):
-                try:
-                    text = raw.decode(enc)
-                    break
-                except UnicodeDecodeError:
-                    continue
-            else:
-                continue
+                text = r2.content.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = r2.content.decode("latin-1")
 
             # Auto-detect delimiter (semicolon or comma)
             first_line = text.split("\n", 1)[0]
             delimiter = ";" if first_line.count(";") >= first_line.count(",") else ","
 
-            reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
-            for item in reader:
-                clean = {k.strip().lstrip("﻿"): v.strip() for k, v in item.items() if k}
-
-                dedup_key = (
-                    clean.get("nombre_comercial", "").lower(),
-                    clean.get("nombre_generico", "").lower(),
-                    clean.get("concentracion", "").lower(),
-                )
+            reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+            header = [_column(c) for c in next(reader, [])]
+            if not COLUMNS.keys() & set(header):
+                LOG.warning("[anmat] not a list of medicines, skipped: %s", csv_url)
+                continue
+            for item in read_table(self.name, header, reader, COLUMNS):
+                dedup_key = tuple(item[f].lower() for f in ("nombre_comercial", "nombre_generico", "concentracion"))
                 if dedup_key in seen:
                     continue
                 seen.add(dedup_key)
 
-                rows_out.append(self.map_row(clean, csv_url))
+                rows_out.append({**item, "language": "es-AR", "source_url": csv_url})
 
+        need_rows(self.name, rows_out, "list of medicines")
         return rows_out, None
 
 

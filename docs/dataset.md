@@ -20,6 +20,18 @@ Each raw harvester emits one row per source record. The exact schema depends on 
 
 Inspect the source module or the JSONL file for the full schema of a given harvester.
 
+#### How each source was checked
+
+Each parser runs in the tests against a good answer and against damaged ones. The table says on what real data it also ran.
+
+| Source | Real data |
+| --- | --- |
+| `aemps_drugs`, `anmat_drugs`, `ansm_drugs`, `anvisa_drugs`, `cbg_drugs`, `chembl_drugs`, `dailymed_names`, `ema_epar`, `fass_drugs`, `fda_ndc`, `fda_orange_book`, `isp_drugs`, `openfda_labels`, `pharmac_drugs`, `pmda_drugs`, `swissmedic_drugs`, `titck_drugs` | Live answers of the site. |
+| `pubchem_compounds`, `rxnorm_drugs`, `who_atc` | Live answers for the first page or the first group only. |
+| `health_canada_drugs` | The whole extract in the Wayback Machine copy of 2026-12-17: 13,400 products. The site itself did not answer. |
+| `drugbank_open`, `grls_drugs`, `kegg_drugs`, `who_inn` | None. These parsers ran on invented data only, so check the rows before you use them. |
+| `codifa_drugs` | Gives no rows: the site lists no drugs in its pages, and the harvest stops with an error. |
+
 ### `unified_drugs.jsonl`
 
 One row per INN or active ingredient. Each row is a JSON object with these fields:
