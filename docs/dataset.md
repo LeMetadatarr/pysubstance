@@ -73,6 +73,8 @@ EXAMPLINIB True None
 1 False absent
 ```
 
+### Find a substance
+
 A name can be a synonym of its row: vitamin D3 stands in the row CHOLECALCIFEROL, and acetylsalicylic acid in the row ASPIRIN. Search `inn` and `synonyms`, as `find` does.
 
 ## Fields
@@ -84,7 +86,7 @@ A name can be a synonym of its row: vitamin D3 stands in the row CHOLECALCIFEROL
 | `rxcui` | string or null | RxNorm concept unique identifier. |
 | `kegg_id` | string or null | KEGG DRUG identifier. |
 | `pubchem_cid` | integer or null | PubChem compound identifier. |
-| `atc_codes` | list of strings | WHO ATC codes. |
+| `atc_codes` | list of strings | WHO ATC codes. EMA can give an ATCvet code. |
 | `atc_hierarchy` | object or null | Level 1-4 ATC hierarchy names and codes. |
 | `max_phase` | as ChEMBL gives it, or null | ChEMBL clinical development phase. |
 | `molecule_type` | string or null | ChEMBL molecule type. |
@@ -107,7 +109,7 @@ A name can be a synonym of its row: vitamin D3 stands in the row CHOLECALCIFEROL
 | `categories` | list of strings | Categories from `tripsit_drugs` and `erowid_substances`. |
 | `tripsit_summary` | string or null | Summary from TripSit, or else the Erowid description. |
 | `conflicts` | object | Field name to the list of values that the sources do not agree on. Each item has `source` and `value`. When two ChEMBL molecules have one name, the last one fills the row. A record with the name of the row wins over one that came through a synonym. |
-| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). Empty when the build had every source. |
+| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). Empty when `complete` is true. |
 
 ## Combinations and names
 
@@ -129,11 +131,13 @@ A Japanese product (`pmda_drugs`) gives a brand name only, without an id.
 
 - `true`: ChEMBL reports a warning, or a label of the substance, or of one of its salts or forms, has one.
 - `false`: the harvest of the openFDA labels is complete, at least one label of the substance was found, no label with a boxed warning names the substance (a label of a combination included, and a label that has it in its list of ingredients, also as a salt or metal of one word), and ChEMBL reports none for the substance or another form of it.
-- `null`: unknown. The labels are absent or cut, or no label of the substance was found, or a label with a warning can be of this substance but the join is not certain, for example because two substances share the name or because the label gives only a list of ingredients, or ChEMBL reports a warning for another form of the substance. In the last two cases `conflicts` has the warning: the `name` on the label and its `labels` (openFDA `set_id`), or the `name` of the other form. A name from a list of ingredients has at most 10 `labels`.
+- `null`: unknown. The labels are absent or cut, or no label of the substance was found, or a label with a warning can be of this substance but the join is not certain, for example because two substances share the name or because the label gives only a list of ingredients, or ChEMBL reports a warning for another form of the substance. In the last two cases `conflicts` has the warning: the `name` on the label and its `labels` (openFDA `set_id`), or the `name` of the other form. A name from a list of ingredients has at most 10 `labels`. The value is also `null` when the substance is in a combination whose label has a warning. That warning stands in `combinations`, not in `conflicts`.
 
 Never show `null` as "no warning". Many openFDA labels with a boxed warning have no substance name, generic name or UNII: 61% of them in one full harvest. Almost all of these have `spl_product_data_elements`, a text with the brand name and all ingredients. The text does not say which ingredient is active, so a label of this kind never gives `true`, and an inactive ingredient, for example mannitol, is `null` too. A salt or a metal of one word, for example calcium or tromethamine, is also a part of other names. When the word stands in such a text, the row is `null`, but `conflicts` does not show the label.
 
 A label without a name field and without `spl_product_data_elements` changes no row. The manifest counts it in `boxed_warning_labels_without_a_name`.
+
+When no label in the file has the field `spl_product_data_elements`, `false` speaks only for the labels that have a name, and most labels with a boxed warning have none. Then harvest `openfda_labels` with `--refresh`, and build again.
 
 The build cannot tell an active ingredient from an excipient in this text. [Issue 21](https://github.com/LeMetadatarr/pysubstance/issues/21) records this limit.
 
@@ -142,6 +146,8 @@ A label is joined on `substance_name` and UNII first, then on `generic_name` wit
 ## Manifest
 
 The build writes `unified_drugs.manifest.json` beside the dataset. It has the number of `rows`, `complete`, `incomplete_sources`, `damaged_lines` (for each source, how many lines were skipped and how many had bytes that are not UTF-8), and two counts of labels with a boxed warning that no row shows: `boxed_warning_labels_without_a_name` and `boxed_warning_labels_of_no_row`.
+
+`complete` is true when all 24 files are there, no checkpoint says that a harvest was cut, and no line is damaged. A file without a checkpoint counts as whole. `complete` does not tell how old the data is, and it does not say that a value is known.
 
 ## Publish
 

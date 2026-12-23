@@ -51,6 +51,8 @@ The harvest of `name` writes `name.jsonl`, `name_checkpoint.json` and `name_mani
 
 ## Resume and failures
 
+When a `--refresh` lacks rows of the old file, the old file stays as `name.jsonl.kept-1`, or the next free number, with a warning. This holds for each harvester. A harvester without a row id (most of them) also counts a changed row as lost, so most of its refreshes keep a full old copy. A drug that DrugBank removed looks the same as a CSV file that was cut short, so `drugbank_open` keeps the old file then too.
+
 A harvest stops at a failed request, or at an answer that has another layout than the parser expects. The command ends with an error. The next run continues from the last page that was written. A run of a complete harvest fetches nothing: use `--refresh` to collect again.
 
 `aemps_drugs` and `openfda_labels` send a failed request again before they stop. The other harvesters do not.
@@ -65,7 +67,7 @@ A harvest stops at a failed request, or at an answer that has another layout tha
 
 ## Saved bulk files
 
-`fda_ndc`, `health_canada_drugs`, `pharmac_drugs` and `swissmedic_drugs` read one ZIP file or workbook, and save it in the output folder. Each new harvest downloads it again. The new file takes the place of the saved one only after it was read, and the saved one stays as `<name>.old` (one copy). Two harvests can use the same folder at a time.
+`fda_ndc`, `health_canada_drugs`, `pharmac_drugs` and `swissmedic_drugs` read one ZIP file or workbook, and save it in the output folder. Each new harvest downloads it again. The new file takes the place of the saved one only after it was read, and the saved one stays as `<name>.old` (one copy). Run only one harvest of a name at a time in a folder. A second one is not stopped, and it can write the same rows again. Only the saved file is safe then. Harvests of different names can share a folder.
 
 When the site gives no file that can be read, the harvester uses the saved one, and a warning tells its date. The manifest says `complete` then too, so read the log. You can also put the file there by hand. `--refresh` uses the saved file of the output folder in the same way.
 
@@ -97,9 +99,9 @@ print((folder / "fda_ndc.jsonl").read_text().count("EXAMPLINIB"))
 1
 ```
 
-Health Canada has two more addresses for its file. A file from one of these does not replace a saved file with a later `last_update_date`. When the site gives no file and none is saved, the harvester takes the latest copy of the Wayback Machine.
+Health Canada has two more addresses for its file. A file from one of these does not replace a saved file with a later `last_update_date`. When the site gives no file and none is saved, the harvester takes the latest copy of the Wayback Machine. It searches for this copy over plain `http`.
 
-`drugbank_open` needs a free DrugBank account to download. Without `--csv` it tries the download, and stops with these instructions when the answer is not the CSV file. When a `--refresh` of `drugbank_open` lacks rows of the old file, the old file stays as `drugbank_open.jsonl.kept-1`, or the next free number, with a warning.
+`drugbank_open` needs a free DrugBank account to download. Without `--csv` it tries the download, and stops with these instructions when the answer is not the CSV file.
 
 ## Network
 

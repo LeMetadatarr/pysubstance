@@ -2,7 +2,7 @@
 
 Harvesters for 26 drug registries and drug databases: national registries, the WHO ATC index, the FDA, EMA, RxNorm, ChEMBL, KEGG, DrugBank and PubChem. Each harvester writes one JSONL file with [harvestkit](https://github.com/LeMetadatarr/harvestkit). `pysubstance.unified` joins 20 of these files into one file with a row for each substance.
 
-Do not use the data to decide on a dose or a treatment. It comes from parsers of public pages and files, and a value can be absent or wrong.
+Do not use the data to decide on a dose or a treatment. It comes from parsers of public pages and files, and a value can be absent or wrong. An absent value means unknown, never safe.
 
 ## Install
 

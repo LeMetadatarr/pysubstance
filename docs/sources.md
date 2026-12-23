@@ -71,19 +71,23 @@ The name in the first column is the argument of `pysubstance-harvest`, and the n
 
 A `grls_drugs` row has no id. The harvester searches by one letter at a time, so one drug can come back more than once. `query_letter` tells which search gave the row.
 
+`withdrawn_flag` and `black_box_warning` of `chembl_drugs` are as ChEMBL gives them, and 0 is the default value there. So 0 does not say that a drug has no warning or was not withdrawn. A `boxed_warning` that is null in `openfda_labels` tells about that label only. An absent value in any file means unknown, never safe.
+
 ## Doses and strengths
 
 | Name | Value | Unit |
 | :--- | :--- | :--- |
 | `who_atc` | `ddd` | `uom`, and `adm_r` for the route |
 | `fda_ndc` | `active_numerator_strength` | `active_ingred_unit` |
-| `health_canada_drugs` | `strength` | `strength_unit`, for one `dosage_unit` |
+| `health_canada_drugs` | `strength` | `strength_unit`. The row lacks the amount that the strength refers to: the extract gives a number for `dosage_unit`, for example 5 for "250 MG in 5 ML", and the harvester does not keep it. Do not calculate a concentration from this row |
 
 `fda_orange_book`, `aemps_drugs`, `ansm_drugs`, `anmat_drugs` and `grls_drugs` give a strength as text of the source, in `strength`, `dosis`, `dosage`, `concentracion` and `dosage`.
 
+The `dosage` of `ansm_drugs` lacks its reference amount: "1 g" can be for 100 g of ointment. A `who_atc` row has only the first DDD of the substance. The DDD of another route is not in the file.
+
 ## Real data behind each parser
 
-Each parser runs in the tests against invented good and damaged answers. The table tells what real data it also ran on.
+Each parser runs in the tests against short good and damaged answers. The table tells what real data it also ran on, as the authors recorded it. The tests do not repeat this.
 
 | Harvester | Real data |
 | :--- | :--- |
