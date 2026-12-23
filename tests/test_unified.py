@@ -89,7 +89,7 @@ def labels_end(tmp_path):
     """Writes the checkpoint of the labels harvest: at its end, or before it."""
     def write(cursor=None):
         (tmp_path / "in").mkdir(exist_ok=True)
-        (tmp_path / "in" / "openfda_labels_checkpoint.json").write_text(json.dumps({"cursor": cursor}))
+        (tmp_path / "in" / "openfda_labels_checkpoint.json").write_text(json.dumps({"cursor": cursor, "size": 0}))
     return write
 
 
@@ -522,7 +522,7 @@ def test_a_cut_harvest_is_used_and_marked(build, tmp_path, capsys, checkpoint):
     assert "chembl_drugs: the harvest did not reach its end" in capsys.readouterr().err
     manifest = json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())
     assert (manifest["complete"], manifest["incomplete_sources"]["chembl_drugs"]) == (False, "cut")
-    path.write_text('{"cursor": null, "total": 1}')
+    path.write_text('{"cursor": null, "total": 1, "size": 0}')
     assert "chembl_drugs" not in build()["AAA"]["incomplete_sources"]
 
 
@@ -906,7 +906,7 @@ def test_a_damaged_file_of_another_package_still_counts(build, tmp_path):
 
 def checkpoint(folder, name, cursor=None, **fields):
     folder.mkdir(exist_ok=True)
-    (folder / f"{name}_checkpoint.json").write_text(json.dumps({"cursor": cursor, **fields}))
+    (folder / f"{name}_checkpoint.json").write_text(json.dumps({"cursor": cursor, "size": 0, **fields}))
 
 
 HARVESTED = [n for n in unified.SOURCES if n not in OPTIONAL]
@@ -997,3 +997,41 @@ def test_a_killed_build_leaves_no_complete_manifest_beside_new_rows(build, tmp_p
             manifest = json.loads((out / name).read_text())
             assert manifest["complete"] is False, name
         assert why_partial("unified_drugs", out)
+
+
+TWO_ROWS = {"who_atc": PRODUCTS["who_atc"], "openfda_labels": label("AAA", **PLAIN)}
+
+
+@pytest.mark.parametrize("left", [0, 1], ids=["emptied", "cut"])
+@pytest.mark.parametrize("name", sorted(TWO_ROWS))
+def test_a_checkpoint_without_a_size_does_not_say_that_the_file_is_whole(build, tmp_path, name, left):
+    labels = [label("AAA", number=n, **PLAIN) for n in ("L1", "L2")]
+    harvests = whole(tmp_path, chembl_drugs=[chembl("AAA")], openfda_labels=labels)
+    (tmp_path / "in" / f"{name}_checkpoint.json").write_text('{"cursor": null, "total": 2}')
+    row = build(**{**harvests, name: [TWO_ROWS[name]][:left]})["AAA"]
+    manifest = manifest_of(tmp_path)
+    assert manifest["incomplete_sources"] == row["incomplete_sources"] == {name: "old_checkpoint"}
+    assert manifest["sources"][name] == {"state": "partial", "reason": "old checkpoint"}
+    assert row["black_box_warning"] is (None if name == "openfda_labels" else False)
+
+
+@pytest.mark.parametrize("name", ["who_atc", "openfda_labels", "tripsit_drugs"])
+def test_the_checkpoint_of_another_dataset_does_not_count(build, tmp_path, name):
+    harvests = whole(tmp_path, chembl_drugs=[chembl("AAA")], openfda_labels=[label("AAA", **PLAIN)])
+    checkpoint(tmp_path / "in", name, dataset="other", size=0)
+    row = build(**{name: [], **harvests})["AAA"]
+    assert manifest_of(tmp_path)["incomplete_sources"] == {name: "no_checkpoint"}
+    assert row["black_box_warning"] is (None if name == "openfda_labels" else False)
+
+
+@pytest.mark.parametrize("fields, reason", [
+    ({"failed": {"count": 1, "ids": ["1"]}, "lost": 1}, "failed items"),
+    ({"lost": 2}, "lost rows"), ({"cut": ["a"]}, "lost rows"),
+    ({"cursor": 3, "lost": 2}, "stopped")])
+def test_the_manifest_names_a_loss_in_the_words_of_harvestkit(build, tmp_path, fields, reason):
+    harvests = whole(tmp_path)
+    checkpoint(tmp_path / "in", "who_atc", dataset="who_atc", **fields)
+    build(**harvests)
+    manifest = manifest_of(tmp_path)
+    assert manifest["sources"]["who_atc"] == {"state": "partial", "reason": reason}
+    assert manifest["incomplete_sources"] == {"who_atc": "cut"}
