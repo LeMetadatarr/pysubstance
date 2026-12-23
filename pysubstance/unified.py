@@ -23,6 +23,7 @@ import os
 import re
 import sys
 import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -313,31 +314,81 @@ def _add_product(canonical: dict, name: str, source: str, country: str, separato
 
 _COMBINATION = re.compile(r"/|\+|\band\b|\bwith\b|\bcombinations?\b", re.IGNORECASE)
 #: Spellings that differ between Dutch and English: fenytoïne, phenytoin.
-_SPELLINGS = (("ph", "f"), ("th", "t"), ("ch", "c"), ("ae", "e"), ("oe", "e"), ("y", "i"), ("j", "i"), ("c", "k"),
-              ("z", "s"))
-_DUTCH_CATION = re.compile(r"(di|tri)?(natrium|kalium|kalsium|magnesium)")
+_SPELLINGS = (("ph", "f"), ("ae", "e"), ("oe", "e"), ("h", ""), ("y", "i"), ("j", "i"), ("c", "k"), ("z", "s"),
+              ("e", ""), ("natrium", "sodium"), ("kalium", "potassium"), ("watrstof", "idrogn"))
+#: More salts, esters and solvents that the Dutch list adds to a name.
+_DUTCH_SALT_WORDS = _SALT_WORDS | frozenset("""
+    acetonide acetonsolvate anhydride benzoate butanol butylamine choline cilexetil citroenzuur cyclamate decanoate
+    diacetate diadipate dibesilate dibromide dichloride diethylamine difumarate digluconate dihydrobromide dihydrogen
+    dimaleate dimeglumine dimesilate dimethylsulfoxide dipalmitate dipotassium dipropionate ditartrate ditosilate
+    embonate enantate ethylsuccinate etiprate furoate hemi hemisuccinate hemitartrate hexacetonide hippurate hydrogen
+    isetionate lactobionate methylsulfate monofumarate monopotassium olamine palmitate pamoatinezuur
+    pentahydrochloride pivalate propanediol propanolsolvate propionate propyleneglycolate pyroglutaminezuur resinate
+    solvate tert tetrahydrochloride tetrasodium trifenatate trifluoracetate trometamol undecanoate valerate xinafoate
+""".split())
 
 
-def _spelling(word: str) -> str:
-    """``word`` in one spelling for Dutch and English, only letters and digits."""
-    word = "".join(c for c in unicodedata.normalize("NFKD", word.lower()) if c.isascii() and c.isalnum())
-    for given, common in _SPELLINGS:
-        word = word.replace(given, common)
-    return re.sub(r"([a-z])\1+", r"\1", word)
+@lru_cache(maxsize=None)
+def _spelling(name: str) -> str:
+    """``name`` in one spelling for Dutch and English, without spaces and "e".
 
-
-def _is_dutch_name_of(dutch: str, name: str) -> bool:
-    """Whether a Dutch substance starts with the English name of an ATC code.
-
-    A registry also gives the code of a relative: diamorfine has that of morphine.
+    A word with a digit and a roman number stay as they are.
     """
-    words = [w for w in _words(re.sub(r"ic acid\b", "", name, flags=re.IGNORECASE)) if w not in _SALT_WORDS]
-    stems = [re.sub(r"(?<=...)[aeiou]+$", "", _spelling(w)) for w in words]
-    if not stems or len(stems[0]) < 4:
-        return False
-    found = _spelling(dutch)
-    return (found.startswith(stems[0]) or _DUTCH_CATION.sub("", found, count=1).startswith(stems[0])) and all(
-        stem in found for stem in stems)
+    out = []
+    for word in re.findall(r"[a-z0-9]+", "".join(
+            c for c in unicodedata.normalize("NFKD", name.lower()) if not unicodedata.combining(c))):
+        if not re.search(r"\d|^[ivx]+[a-z]?$", word):
+            for given, common in _SPELLINGS:
+                word = word.replace(given, common)
+            word = re.sub(r"([aiou])\1+", r"\1", word)
+        out.append(word)
+    return "".join(out)
+
+
+_SALT = "|".join(sorted({_spelling(w) for w in _DUTCH_SALT_WORDS}, key=len, reverse=True))
+_SALTS = re.compile(f"({_SALT})*")
+_ACID = re.compile("(ium|in)?sur|at")
+#: Water of crystallisation, the number of a food additive, a proportion or form of the salt, the size of a macrogol:
+#: "2,5-WATER", "(E 330)", "0,5-SULFAAT", "(S)-MALAAT", "(4:3)", "MACROGOL 4000".
+_NOT_NAME = re.compile(
+    r"\b[\dnx]+([.,/]\d+)?- ?water\b|\(e \d+\w?( \(i+\))?\)|\(\d:\d\)|(?<=macrogol )\d+"
+    r"|\b(watervrij|gehydrateerd|vloeibaar|synthetisch)\b"
+    r"|(?<=[ -])(\d+([.,]\d+)?|x|\(?[srdl](,l)?\)?)-(?=[a-z]{4})", re.IGNORECASE)
+
+
+def _salts(name: str) -> set:
+    """The salts in an English name. Its water does not count."""
+    return {_spelling(w) for w in _words(name)
+            if w in _DUTCH_SALT_WORDS and w != "anhydrous" and not w.endswith("hydrate")}
+
+
+def _salts_added(dutch: str, name: str) -> Optional[set]:
+    """The salts of a Dutch substance that is the substance of an English ATC name, or None when it is another one.
+
+    A registry also gives the code of a relative: diamorfine has that of morphine,
+    and mycofenolaatmofetil that of the acid. So only salts can stand around the
+    name, and each salt of the ATC name must be there.
+    """
+    english, acid = re.subn(r"ic acid\b", "", name, flags=re.IGNORECASE)
+    core = "".join(_spelling(w) for w in _words(english) if w not in _DUTCH_SALT_WORDS)
+    dutch = _spelling(_NOT_NAME.sub(" ", dutch))
+    before, found, after = dutch.partition(core) if core else ("", "", dutch)
+    if acid:
+        ending = _ACID.match(after)
+        found, after = found and ending, after[ending.end():] if ending else after
+    if core and not found or not _SALTS.fullmatch(before) or not _SALTS.fullmatch(after):
+        return None
+    there = {m[0] for text in (before, after) for m in re.finditer(_SALT, text)}
+    needed = _salts(english)
+    return there if needed <= there and (core or needed == there) else None
+
+
+def _by_spelling(canonical: dict) -> dict:
+    """The row of each spelling that only one row has."""
+    found: dict = {}
+    for key, entry in canonical.items():
+        found[_spelling(key)] = entry if found.get(_spelling(key), entry) is entry else None
+    return found
 
 
 def _entry_of_atc(canonical: dict, atc_to_entries: dict, field: str, substances: list) -> Optional[dict]:
@@ -357,11 +408,14 @@ def _entry_of_atc(canonical: dict, atc_to_entries: dict, field: str, substances:
                        else not _COMBINATION.search(e["inn"]))]
         if name:
             first = _parts(name, _NAME_SEPARATORS)[:1] if combination else [name]
-            if not any(_is_dutch_name_of(s, n) for s in substances for n in first):
+            salts = [added for s in substances for n in first if (added := _salts_added(s, n)) is not None]
+            if not salts:
                 continue
             named = canonical.get(normalize(name))
             holders = [e for e in holders if (e is named if named is not None
                                               else _base(name) and _base(e["inn"]) == _base(name))]
+            if not combination and salts[0]:  # a row of another salt is not that of the product
+                holders = [e for e in holders if not _salts(e["inn"]) or _salts(e["inn"]) & salts[0]]
         if len(holders) == 1:
             found[id(holders[0])] = holders[0]
     return next(iter(found.values())) if len(found) == 1 else None
@@ -730,6 +784,7 @@ def build(cache_dir: Path, output_dir: Path):
 
     # --- Netherlands: CBG ---
     print("  cbg_drugs …")
+    by_spelling = _by_spelling(canonical)
     for row in load_jsonl("cbg_drugs", cache_dir, damaged):
         substances = row.get("werkzamestoffen") or ""
         if isinstance(substances, list):
@@ -737,7 +792,14 @@ def build(cache_dir: Path, output_dir: Path):
         brand = (row.get("productnaam") or "").strip()
         reg = str(row.get("registratienummer") or "")
         if not _add_product(canonical, substances, "cbg_drugs", "NL", separators="#", brand=brand, id_val=reg):
-            entry = _entry_of_atc(canonical, atc_to_entries, row.get("atc") or "", _parts(substances, "#"))
+            parts = _parts(substances, "#")
+            atc = row.get("atc") or ""
+            entry = None
+            # A line of a combination product can have one of its substances only.
+            if len(parts) == 1 and not _COMBINATION.search(atc):
+                entry = by_spelling.get(_spelling(_NOT_NAME.sub(" ", parts[0])))
+            if entry is None:
+                entry = _entry_of_atc(canonical, atc_to_entries, atc, parts)
             if entry is not None:
                 _add_brand(entry, brand)
                 _add_country_id(entry, "NL", reg)

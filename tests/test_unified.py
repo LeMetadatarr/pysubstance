@@ -596,6 +596,8 @@ def test_swiss_product_joins_by_its_atc_code(build):
     ("DIAMORFINE", "N02AA01 - Morphine", {"MORPHINE": ["N02AA01"], "DIAMORPHINE": []}, "DIAMORPHINE"),
     ("MYCOFENOLAATMOFETIL", "L04AA06 - Mycophenolic Acid", {"MYCOPHENOLIC ACID": ["L04AA06"]}, None),
     ("MYCOFENOLAAT NATRIUM", "L04AA06 - Mycophenolic Acid", {"MYCOPHENOLIC ACID": ["L04AA06"]}, "MYCOPHENOLIC ACID"),
+    # Some lines of a combination product have one of its substances only.
+    ("MOMETASONFUROAAT", "R03AK14 - Indacaterol and mometasone", {"MOMETASONE FUROATE": ["R03AK14"]}, None),
     # A salt in the ATC name, or in the name of the row, is that of the product.
     ("HISTAMINEDIHYDROCHLORIDE", "V04CG03 - Histamine Phosphate", {"HISTAMINE PHOSPHATE": ["V04CG03"]}, None),
     ("PROTAMINEHYDROCHLORIDE", "V03AB14 - Protamine", {"PROTAMINE SULFATE": ["V03AB14"]}, None),
