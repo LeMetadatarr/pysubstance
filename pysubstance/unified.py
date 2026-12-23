@@ -1,17 +1,29 @@
 #!/usr/bin/env python3
 """
-Build a unified drugs dataset (1 row per INN/active ingredient) from all
-drug-related JSONL files in the metadatarr scrapers cache.
+Build a unified drugs dataset (1 row per INN/active ingredient) from the
+drug-related JSONL files of a harvest folder.
+
+An unknown value is null: ``withdrawn: null`` means that no source tells. When
+two sources differ, one value stays in the field and ``conflicts`` names
+each value with its source. A record with the name of the row wins over one that
+came through a synonym. For ``withdrawn`` and ``black_box_warning`` a
+warning wins over its absence, and false needs a source that states it.
+
+A product or a label with several substances stands in ``combinations`` of each
+of them, and gives no other field. ``incomplete_sources`` of each row, and the
+manifest beside the output, name the harvests that are absent, cut or damaged.
 
 Usage:
-    python build_unified_drugs.py [--output DIR]
+    python -m pysubstance.unified [--output DIR] [--input DIR]
 """
 
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
+from typing import Optional
 
 
 # ---------------------------------------------------------------------------
@@ -25,23 +37,53 @@ def normalize(s: str) -> str:
     return s.strip().lower()
 
 
-def load_jsonl(name: str, cache_dir: Path):
-    """Yield dicts from {cache_dir}/{name}.jsonl, skipping malformed lines."""
+def _is_complete(name: str, cache_dir: Path) -> bool:
+    """Whether the harvest of ``name`` reached its end. No checkpoint: yes."""
+    path = cache_dir / f"{name}_checkpoint.json"
+    if not path.exists():
+        return True
+    try:
+        checkpoint = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return False
+    return isinstance(checkpoint, dict) and checkpoint.get("cursor", 0) is None
+
+
+def load_jsonl(name: str, cache_dir: Path, damaged: Optional[dict] = None):
+    """Yield dicts from {cache_dir}/{name}.jsonl, without the lines that are not whole JSON.
+
+    A byte that is not UTF-8 is replaced. ``damaged`` gets the count of both.
+    """
     path = cache_dir / f"{name}.jsonl"
     if not path.exists():
         print(f"  [WARN] {path} not found — skipping", file=sys.stderr)
         return
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        for i, line in enumerate(fh):
+    skipped = replaced = 0
+    with open(path, "rb") as fh:
+        for i, raw in enumerate(fh):
+            try:
+                line = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                line = raw.decode("utf-8", errors="replace")
+                replaced += 1
             line = line.strip()
             if not line:
                 continue
             try:
-                yield json.loads(line)
+                row = json.loads(line)
             except json.JSONDecodeError:
-                pass
+                row = None
+            if isinstance(row, dict):
+                yield row
+            else:
+                skipped += 1
             if i % 10_000 == 0 and i:
                 print(f"    … {name}: {i:,} rows read", flush=True)
+    if skipped or replaced:
+        print(f"  [WARN] {path}: {skipped} lines skipped, not whole JSON; "
+              f"{replaced} lines with bytes that are not UTF-8", file=sys.stderr)
+        if damaged is not None:
+            damaged[name] = {"skipped_lines": skipped, "lines_with_replaced_bytes": replaced}
 
 
 def _empty_entry(inn: str) -> dict:
@@ -56,7 +98,9 @@ def _empty_entry(inn: str) -> dict:
         "max_phase": None,
         "molecule_type": None,
         "first_approval": None,
-        "withdrawn": False,
+        "withdrawn": None,
+        "black_box_warning": None,
+        "chembl_flags": None,
         "usan_stem": None,
         "molecular_formula": None,
         "smiles": None,
@@ -64,11 +108,113 @@ def _empty_entry(inn: str) -> dict:
         "synonyms": [],
         "brand_names": [],
         "country_ids": {},
+        "country_status": {},
+        "combinations": [],
         "ipa": {},
         "arpabet": None,
+        "synonym_pronunciations": {},
         "categories": [],
         "tripsit_summary": None,
+        "conflicts": {},
+        "_origin": {},
+        "_synonym": set(),  # the fields that a record under a synonym filled
     }
+
+
+#: A warning of one source is never hidden by another source.
+_WARNINGS = ("withdrawn", "black_box_warning")
+
+
+def _flag(value):
+    """True or None. ChEMBL documents 0 as the default value of its flags, so 0
+    does not say that there is no warning."""
+    return True if value == 1 else None
+
+
+def _conflict(entry: dict, field: str, value, source: str, **more):
+    found = entry["conflicts"].setdefault(field, [])
+    item = {"source": source, "value": value, **more}
+    if item not in found:
+        found.append(item)
+
+
+def _is_own(entry: dict, name: str) -> bool:
+    """Whether ``name`` is the name of the row, not a synonym of it."""
+    return normalize(entry["inn"]) == normalize(name)
+
+
+def _claim(entry: dict, field: str, value, source: str, fill: bool = True, own: bool = True):
+    """Set ``field`` when it is empty, and keep a different value visible.
+
+    A value of a record with the name of the row (``own``) replaces one that came
+    through a synonym. With ``fill=False`` the value only stays visible.
+    """
+    if value is None or value == "":
+        return
+    held = entry[field]
+    if held == value:
+        if own and fill:
+            entry["_synonym"].discard(field)
+        return
+    empty = held is None or held == ""
+    if not empty:
+        _conflict(entry, field, held, entry["_origin"][field])
+    if not empty or not fill:
+        _conflict(entry, field, value, source)
+    if (fill and (empty or own and field in entry["_synonym"])) or (field in _WARNINGS and value is True):
+        entry[field] = value
+        entry["_origin"][field] = source
+        if own:
+            entry["_synonym"].discard(field)
+        else:
+            entry["_synonym"].add(field)
+
+
+def _claim_atc(entry: dict, codes, source: str, own: bool = True, add: bool = False):
+    """Set the ATC codes when there are none, and keep other codes visible.
+
+    Codes under the name of the row replace those that came through a synonym.
+    With ``add``, codes that came in the same way are added.
+    """
+    if not codes:
+        return
+    held, by_synonym = entry["atc_codes"], "atc_codes" in entry["_synonym"]
+    if not held or own and by_synonym:
+        entry["atc_codes"] = list(codes)
+        for code in held:
+            _conflict(entry, "atc_codes", code, entry["_origin"]["atc_codes"])
+        entry["_origin"]["atc_codes"] = source
+        if own:
+            entry["_synonym"].discard("atc_codes")
+        else:
+            entry["_synonym"].add("atc_codes")
+    elif add and own != by_synonym:
+        held += [c for c in codes if c not in held]
+    else:
+        for code in codes:
+            if code not in held:
+                _conflict(entry, "atc_codes", code, source)
+
+
+def _index_alias(canonical: dict, shared: dict, entry: dict, alias: str, source: str, first_wins: bool = False):
+    """Let ``alias`` find ``entry``. An alias of two substances finds neither, or
+    with ``first_wins`` the first one."""
+    key = normalize(alias)
+    if not key:
+        return
+    holders = shared.get(key, [])
+    owner = canonical.get(key) or (holders[0] if holders else None)
+    if owner is None:
+        canonical[key] = entry
+    elif owner is not entry:
+        _conflict(entry, "synonyms", alias, source, shared_with=owner["inn"])
+        shared[key] = holders + [e for e in (owner, entry) if not any(e is h for h in holders)]
+        if normalize(owner["inn"]) != key:
+            _conflict(owner, "synonyms", alias, source, shared_with=entry["inn"])
+            if first_wins:
+                canonical.setdefault(key, entry)
+            else:
+                canonical.pop(key, None)
 
 
 def _add_brand(entry: dict, brand: str):
@@ -76,11 +222,228 @@ def _add_brand(entry: dict, brand: str):
         entry["brand_names"].append(brand)
 
 
-def _add_country_id(entry: dict, country: str, id_val: str):
+def _add_country_id(entry: dict, country: str, id_val: str, status: str = ""):
+    """Add a registration, with the status that the registry gives it."""
+    if id_val and status:
+        states = entry["country_status"].setdefault(country, {}).setdefault(id_val, [])
+        if status not in states:
+            states.append(status)
     if id_val:
         entry["country_ids"].setdefault(country, [])
         if id_val not in entry["country_ids"][country]:
             entry["country_ids"][country].append(id_val)
+
+
+#: What stands between the substances in the name of a combination.
+_NAME_SEPARATORS = r";|/|\+|,|\band\b|\bwith\b"
+#: Words of a salt or a hydrate.
+_SALT_WORDS = frozenset("""
+    acetate aluminum aluminium ammonium anhydrous arginine aspartate axetil benzathine besilate besylate bitartrate
+    bromide calcium camsylate carbonate chloride citrate dihydrate dihydrochloride diphosphate disodium edisylate
+    esylate ethanolate fumarate gluconate glucuronate hcl hemifumarate hemihydrate hemisulfate hydrate hydrobromide
+    hydrochloride hyclate hydroiodide iodide lactate lysine magnesium malate maleate meglumine mesilate mesylate
+    monohydrate monohydrochloride monosodium napsylate nitrate oxalate pamoate pentahydrate phosphate potassium
+    saccharate salicylate sesquihydrate sodium stearate succinate sulfate sulphate tannate tartrate terephthalate
+    tetrahydrate tosylate trihydrate trisodium tromethamine zinc
+""".split())
+#: Words of a dosage form, a route or a release.
+_FORM_WORDS = frozenset("""
+    acting aerosol buccal capsule capsules chewable coated concentrate controlled cream delayed delayed-release
+    disintegrating dr effervescent elixir emulsion enteric er extended extended-release external film film-coated foam
+    for gel im immediate inhalation injectable injection ir iv kit long long-acting lotion lozenge metered modified
+    nasal ointment ophthalmic oral orally otic patch pellets powder prolonged rectal release solution spray sr
+    sterile sublingual suppository suspension sustained syrup system tablet tablets topical transdermal usp vaginal xl xr
+""".split())
+
+
+def _words(name: str) -> list:
+    return re.findall(r"[^\s(),]+", normalize(name))
+
+
+def _base(name: str) -> str:
+    """The name without its salt and form words, or "" when no other word stays."""
+    return " ".join(w for w in _words(name) if w not in _SALT_WORDS and w not in _FORM_WORDS)
+
+
+def _parts(name: str, separators: str) -> list:
+    """The substances in ``name``. A salt or form alone is not a substance.
+
+    Two salts of one substance are one part.
+    """
+    parts = {}
+    for part in re.split(separators, name, flags=re.IGNORECASE):
+        if _words(part) and set(_words(part)) - _FORM_WORDS:
+            parts.setdefault(_base(part) or normalize(part), part.strip())
+    return list(parts.values())
+
+
+def _combine(canonical: dict, names: list, item: dict) -> bool:
+    """List ``item`` as a combination at each substance of ``names`` that has a row."""
+    entries = [canonical.get(normalize(n)) or canonical.get(_base(n)) for n in names]
+    for entry in {id(e): e for e in entries if e is not None}.values():
+        found = {k: v for k, v in item.items() if v}
+        found["substances"] = names
+        if found not in entry["combinations"]:
+            entry["combinations"].append(found)
+    return any(e is not None for e in entries)
+
+
+def _add_product(canonical: dict, name: str, source: str, country: str, separators: str = r";|\+",
+                 brand: str = "", id_val: str = "", status: str = "") -> bool:
+    """Add a product to the row of its substance, or as a combination to several.
+
+    Returns whether ``name`` has a row.
+    """
+    parts = _parts(name, separators)
+    if len(parts) > 1:
+        # A combination can have a row of its own, for example an ATC term.
+        names = [name]
+        _combine(canonical, parts, {"source": source, "country": country, "brand": brand, "id": id_val,
+                                    "status": status})
+    else:
+        names = [name, *re.split(separators, name, flags=re.IGNORECASE)]
+    entry = next((canonical[k] for k in map(normalize, names) if k in canonical), None)
+    if entry is None:
+        return False
+    _add_brand(entry, brand)
+    _add_country_id(entry, country, id_val, status)
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Boxed warnings of labels
+# ---------------------------------------------------------------------------
+
+class _Warnings:
+    """Joins the labels to the rows, to tell which substance has a boxed warning.
+
+    A label is certain for the substance that it names and for that name without
+    salt and form words. It is not certain for another salt, or for a substance
+    whose name is a part of the name on the label, or for the substances that
+    share the name as a synonym.
+    """
+
+    def __init__(self, canonical: dict, shared: dict, uniis: dict):
+        self.canonical = canonical
+        self.shared = shared  # alias of two or more substances -> their entries
+        self.uniis = uniis  # UNII -> name
+        self.bases: dict[str, list] = {}
+        for key, entry in canonical.items():
+            self.bases.setdefault(_base(key), []).append(entry)
+        self.certain: set[int] = set()  # id of an entry
+        self.doubtful: dict[int, dict] = {}  # id of an entry -> name on the label -> labels
+        self.clear: set[int] = set()  # id of an entry with a certain label without a warning
+        self.combined: set[int] = set()  # id of an entry in a combination with a warning
+        self.entries = {id(e): e for e in canonical.values()}
+        self.joined: dict[str, tuple] = {}  # name -> its rows, because many labels have one name
+        self.nameless = 0
+        self.unknown = 0
+
+    def add(self, label: dict):
+        """Take one label, with or without a boxed warning."""
+        boxed = bool(label.get("boxed_warning"))
+        listed = label.get("substance_name") or []
+        uniis = label.get("unii") or []
+        by_unii = [self.uniis[u] for u in uniis if u in self.uniis]
+        if not listed and len(by_unii) == len(uniis):
+            listed = by_unii
+        generic = _parts(label.get("generic_name") or "", _NAME_SEPARATORS)
+        names = _parts(";".join(listed), ";") or generic
+        if not names:
+            self.nameless += boxed
+            return
+        if len(names) > 1:
+            if not boxed:
+                return
+            known = _combine(self.canonical, names, {
+                "source": "openfda_labels", "country": "US", "brand": label.get("brand_name"),
+                "id": label.get("set_id"), "boxed_warning": True})
+            self.unknown += not known
+            for name in names:
+                self.combined.update(*self._join(name))
+            return
+        certain, doubtful = set(), set()
+        for name in [*listed, *by_unii] or names:
+            sure, unsure = self._join(name)
+            certain |= sure
+            doubtful |= unsure
+        # When the fields of a label name different substances, no join is certain.
+        if len(generic) > 1 or len(uniis) > max(len(listed), 1):
+            certain, doubtful = set(), doubtful | certain
+        for name in generic:
+            sure, unsure = self._join(name)
+            doubtful |= sure | unsure
+        if not boxed:
+            if "boxed_warning" in label:
+                self.clear |= certain
+            return
+        self.certain |= certain
+        for number in doubtful - self.certain:
+            self.doubtful.setdefault(number, {}).setdefault(names[0], []).append(label.get("set_id"))
+        self.unknown += not (certain or doubtful)
+
+    def _join(self, name: str):
+        """The rows that ``name`` surely is, and those that it can be."""
+        if name in self.joined:
+            return self.joined[name]
+        base = _base(name)
+        certain = {id(self.canonical[k]) for k in (normalize(name), base) if k and k in self.canonical}
+        doubtful = {id(e) for e in self.bases.get(base, []) if base}
+        doubtful |= {id(e) for k in (normalize(name), base) for e in self.shared.get(k, [])}
+        words = _words(name)
+        for start in range(len(words)):
+            for end in range(start + 1, len(words) + 1):
+                part = " ".join(words[start:end])
+                if _base(part) and part in self.canonical:
+                    doubtful.add(id(self.canonical[part]))
+        self.joined[name] = certain, doubtful - certain
+        return self.joined[name]
+
+    def settle(self, complete: bool):
+        """Set the flag of each row, after the last label.
+
+        Only a harvest that is known to be complete can say that no label has
+        a warning. A warning of ChEMBL on one form of a substance puts the other
+        forms in doubt.
+        """
+        warned = [(base, entry) for base, entries in self.bases.items() if base for entry in entries
+                  if entry["black_box_warning"] is True]
+        for number in self.certain:
+            _claim(self.entries[number], "black_box_warning", True, "openfda_labels")
+        for number, labels in self.doubtful.items():
+            entry = self.entries[number]
+            if entry["black_box_warning"] is True:
+                continue
+            for name, ids in labels.items():
+                _conflict(entry, "black_box_warning", True, "openfda_labels", name=name, labels=ids)
+        of_a_form = set()
+        for base, giver in warned:
+            for entry in self.bases[base]:
+                if entry["black_box_warning"] is not True:
+                    of_a_form.add(id(entry))
+                    _conflict(entry, "black_box_warning", True, "chembl_drugs", name=giver["inn"])
+        if complete:
+            for number in self.clear - self.certain - self.doubtful.keys() - self.combined - of_a_form:
+                _claim(self.entries[number], "black_box_warning", False, "openfda_labels")
+
+
+#: Every harvest that the build reads.
+SOURCES = (
+    "chembl_drugs", "rxnorm_drugs", "who_atc", "kegg_drugs", "ema_epar", "fda_ndc",
+    "fda_orange_book", "ansm_drugs", "aemps_drugs", "anvisa_drugs", "titck_drugs",
+    "swissmedic_drugs", "cbg_drugs", "pharmac_drugs", "pmda_drugs", "anmat_drugs",
+    "grls_drugs", "openfda_labels", "tripsit_drugs", "erowid_substances",
+    "wiktionary_pronunciations", "cmu_pronunciations",
+    "drugbank_open", "who_inn",
+)
+
+
+def _write(path: Path, text_lines):
+    """Replace ``path`` in one step, so a killed run leaves the earlier file."""
+    part = path.with_name(path.name + ".tmp")
+    with open(part, "w", encoding="utf-8") as fh:
+        fh.writelines(text_lines)
+    os.replace(part, path)
 
 
 # ---------------------------------------------------------------------------
@@ -88,42 +451,58 @@ def _add_country_id(entry: dict, country: str, id_val: str):
 # ---------------------------------------------------------------------------
 
 def build(cache_dir: Path, output_dir: Path):
+    """Fold the harvests in ``cache_dir`` into ``unified_drugs.jsonl`` and its manifest.
+
+    A harvest that is absent, cut or damaged gives a warning, and stands in
+    ``incomplete_sources``.
+    """
+    incomplete = {}
+    for name in SOURCES:
+        if not (cache_dir / f"{name}.jsonl").exists():
+            incomplete[name] = "absent"
+        elif not _is_complete(name, cache_dir):
+            incomplete[name] = "cut"
+            print(f"  [WARN] {name}: the harvest did not reach its end, only a part is used", file=sys.stderr)
+    damaged: dict[str, dict] = {}  # source → counts of its damaged lines
+
     canonical: dict[str, dict] = {}  # normalized_name → entry dict
+    shared: dict[str, list] = {}  # alias of two or more substances → their entries
 
     # ------------------------------------------------------------------
     # Step 1: ChEMBL anchor
     # ------------------------------------------------------------------
     print("Step 1: Loading ChEMBL …")
-    for row in load_jsonl("chembl_drugs", cache_dir):
-        pref = row.get("pref_name") or ""
-        if not pref:
-            continue
-        key = normalize(pref)
-        synonyms = [
-            s["molecule_synonym"]
-            for s in row.get("synonyms", [])
-            if isinstance(s, dict) and s.get("molecule_synonym")
-        ]
-        entry = _empty_entry(pref)
-        entry.update({
-            "chembl_id": row.get("chembl_id"),
-            "max_phase": row.get("max_phase"),
-            "molecule_type": row.get("molecule_type"),
-            "first_approval": row.get("first_approval"),
-            "withdrawn": bool(row.get("withdrawn_flag", False)),
-            "atc_codes": list(row.get("atc_classifications", [])),
-            "usan_stem": row.get("usan_stem"),
-            "pubchem_cid": row.get("pubchem_cid"),
-            "inchi": row.get("inchi"),
-            "smiles": row.get("canonical_smiles"),
-            "synonyms": synonyms,
-        })
-        canonical[key] = entry
-        # Index synonyms → same dict object
-        for syn in synonyms:
-            sk = normalize(syn)
-            if sk and sk not in canonical:
-                canonical[sk] = entry
+    molecules: dict[str, list] = {}  # normalized_name → rows
+    for row in load_jsonl("chembl_drugs", cache_dir, damaged):
+        if row.get("pref_name"):
+            molecules.setdefault(normalize(row["pref_name"]), []).append(row)
+    for key, rows in molecules.items():
+        last = rows[-1]  # of the molecules with one name, the last one fills the row
+        entry = canonical[key] = _empty_entry(last["pref_name"])
+        entry["chembl_flags"] = {f: last.get(f) for f in ("withdrawn_flag", "black_box_warning")}
+        for row in reversed(rows):
+            for field, value in {
+                "chembl_id": row.get("chembl_id"),
+                "max_phase": row.get("max_phase"),
+                "molecule_type": row.get("molecule_type"),
+                "first_approval": row.get("first_approval"),
+                "withdrawn": _flag(row.get("withdrawn_flag")),
+                "black_box_warning": _flag(row.get("black_box_warning")),
+                "usan_stem": row.get("usan_stem"),
+                "pubchem_cid": row.get("pubchem_cid"),
+                "inchi": row.get("inchi"),
+                "smiles": row.get("canonical_smiles"),
+            }.items():
+                _claim(entry, field, value, "chembl_drugs", fill=row is last)
+            _claim_atc(entry, row.get("atc_classifications") or [], "chembl_drugs")
+            for syn in row.get("synonyms") or []:
+                name = isinstance(syn, dict) and (syn.get("name") or syn.get("molecule_synonym"))
+                if name and name not in entry["synonyms"]:
+                    entry["synonyms"].append(name)
+    # After all the preferred names, because a name wins over a synonym.
+    for entry in list(canonical.values()):
+        for syn in entry["synonyms"]:
+            _index_alias(canonical, shared, entry, syn, "chembl_drugs")
 
     print(f"  ChEMBL anchor: {len(set(id(v) for v in canonical.values())):,} unique entries")
 
@@ -131,7 +510,7 @@ def build(cache_dir: Path, output_dir: Path):
     # Step 2: RxNorm (IN / PIN only)
     # ------------------------------------------------------------------
     print("Step 2: Loading RxNorm …")
-    for row in load_jsonl("rxnorm_drugs", cache_dir):
+    for row in load_jsonl("rxnorm_drugs", cache_dir, damaged):
         if row.get("tty") not in ("IN", "PIN"):
             continue
         name = row.get("name") or ""
@@ -140,15 +519,11 @@ def build(cache_dir: Path, output_dir: Path):
         key = normalize(name)
         if key in canonical:
             e = canonical[key]
-            if not e["rxcui"]:
-                e["rxcui"] = row.get("rxcui")
-            if not e["atc_codes"] and row.get("atc_codes"):
-                e["atc_codes"] = list(row["atc_codes"])
         else:
-            e = _empty_entry(name)
-            e["rxcui"] = row.get("rxcui")
-            e["atc_codes"] = list(row.get("atc_codes", []))
-            canonical[key] = e
+            e = canonical[key] = _empty_entry(name)
+        own = _is_own(e, name)
+        _claim(e, "rxcui", row.get("rxcui"), "rxnorm_drugs", own=own)
+        _claim_atc(e, row.get("atc_codes"), "rxnorm_drugs", own=own)
 
     print(f"  After RxNorm: {len(set(id(v) for v in canonical.values())):,} unique entries")
 
@@ -156,7 +531,7 @@ def build(cache_dir: Path, output_dir: Path):
     # Step 3: WHO ATC (5th-level only = single substance)
     # ------------------------------------------------------------------
     print("Step 3: Loading WHO ATC …")
-    for row in load_jsonl("who_atc", cache_dir):
+    for row in load_jsonl("who_atc", cache_dir, damaged):
         atc_code = row.get("atc_code", "")
         if len(atc_code) != 7:
             continue
@@ -171,15 +546,13 @@ def build(cache_dir: Path, output_dir: Path):
             "level4": {"code": row.get("level4_code"), "name": row.get("level4_name")},
         }
         if key not in canonical:
-            e = _empty_entry(name)
-            e["atc_codes"] = [atc_code]
-            canonical[key] = e
-        else:
-            e = canonical[key]
-            if atc_code not in e["atc_codes"]:
-                e["atc_codes"].append(atc_code)
-        if not e.get("atc_hierarchy"):
-            e["atc_hierarchy"] = hierarchy
+            canonical[key] = _empty_entry(name)
+        e = canonical[key]
+        own = _is_own(e, name)
+        _claim_atc(e, [atc_code], "who_atc", own=own, add=True)
+        # The hierarchy is that of the first code; the next codes give no conflict.
+        if not e["atc_hierarchy"] or own == ("atc_hierarchy" in e["_synonym"]):
+            _claim(e, "atc_hierarchy", hierarchy, "who_atc", own=own)
 
     print(f"  After WHO ATC: {len(set(id(v) for v in canonical.values())):,} unique entries")
 
@@ -187,36 +560,45 @@ def build(cache_dir: Path, output_dir: Path):
     # Step 4: KEGG IDs
     # ------------------------------------------------------------------
     print("Step 4: Loading KEGG …")
-    for row in load_jsonl("kegg_drugs", cache_dir):
-        names = row.get("names", [])
-        for name in names:
-            key = normalize(name)
-            if key in canonical:
-                e = canonical[key]
-                if not e["kegg_id"]:
-                    e["kegg_id"] = row.get("kegg_id")
-                if not e["molecular_formula"]:
-                    e["molecular_formula"] = row.get("formula")
-                break
+    for row in load_jsonl("kegg_drugs", cache_dir, damaged):
+        names = [n for n in row.get("names", []) if normalize(n) in canonical]
+        if not names:
+            continue
+        name = next((n for n in names if _is_own(canonical[normalize(n)], n)), names[0])
+        e = canonical[normalize(name)]
+        own, number, formula = _is_own(e, name), row.get("kegg_id") or None, row.get("formula")
+        before, earlier = e["kegg_id"], e["molecular_formula"]
+        _claim(e, "kegg_id", number, "kegg_drugs", own=own)
+        # The identifier and the formula are of one record.
+        if e["kegg_id"] != number:
+            _claim(e, "molecular_formula", formula, "kegg_drugs", fill=False)
+        elif before == number:
+            _claim(e, "molecular_formula", formula, "kegg_drugs", own=own)
+        else:
+            e["molecular_formula"] = None
+            _claim(e, "molecular_formula", formula, "kegg_drugs", own=own)
+            _claim(e, "molecular_formula", earlier, "kegg_drugs", fill=False)
 
     # ------------------------------------------------------------------
     # Step 5: EMA EPAR
     # ------------------------------------------------------------------
     print("Step 5: Loading EMA EPAR …")
-    for row in load_jsonl("ema_epar", cache_dir):
+    for row in load_jsonl("ema_epar", cache_dir, damaged):
         inn = (row.get("inn_common_name") or row.get("active_substance") or "").strip()
         if not inn:
             continue
         key = normalize(inn)
+        number, status = str(row.get("product_number") or ""), row.get("authorisation_status") or ""
+        parts = _parts(inn, r";|/|,|\band\b")
+        if len(parts) > 1:
+            _combine(canonical, parts, {"source": "ema_epar", "country": "EU", "brand": row.get("medicine_name"),
+                                        "id": number, "status": status})
         if key not in canonical:
-            e = _empty_entry(inn)
-            if row.get("atc_code"):
-                e["atc_codes"] = [row["atc_code"]]
-            canonical[key] = e
-        else:
-            e = canonical[key]
-        if row.get("product_number"):
-            _add_country_id(e, "EU", str(row["product_number"]))
+            canonical[key] = _empty_entry(inn)
+        e = canonical[key]
+        if row.get("atc_code"):
+            _claim_atc(e, [row["atc_code"]], "ema_epar", own=_is_own(e, inn))
+        _add_country_id(e, "EU", number, status)
 
     print(f"  After EMA EPAR: {len(set(id(v) for v in canonical.values())):,} unique entries")
 
@@ -227,83 +609,61 @@ def build(cache_dir: Path, output_dir: Path):
 
     # --- USA: FDA NDC ---
     print("  fda_ndc …")
-    for row in load_jsonl("fda_ndc", cache_dir):
-        inn_raw = row.get("substance_name") or row.get("generic_name") or ""
-        # substance_name can be semicolon-separated
-        for inn in inn_raw.split(";"):
-            inn = inn.strip()
-            key = normalize(inn)
-            if key in canonical:
-                _add_brand(canonical[key], row.get("brand_name", "").strip())
-                _add_country_id(canonical[key], "US", row.get("product_ndc"))
-                break
+    for row in load_jsonl("fda_ndc", cache_dir, damaged):
+        _add_product(canonical, row.get("substance_name") or row.get("generic_name") or "", "fda_ndc", "US",
+                     brand=(row.get("brand_name") or "").strip(), id_val=row.get("product_ndc"))
 
     # --- USA: FDA Orange Book ---
     print("  fda_orange_book …")
-    for row in load_jsonl("fda_orange_book", cache_dir):
-        inn = (row.get("ingredient") or "").strip()
-        key = normalize(inn)
-        if key in canonical:
-            _add_brand(canonical[key], (row.get("trade_name") or "").strip())
-            _add_country_id(canonical[key], "US", row.get("appl_no"))
+    for row in load_jsonl("fda_orange_book", cache_dir, damaged):
+        _add_product(canonical, row.get("ingredient") or "", "fda_orange_book", "US",
+                     brand=(row.get("trade_name") or "").strip(), id_val=row.get("appl_no"),
+                     status=row.get("drug_type") or "")
 
     # --- France: ANSM ---
     print("  ansm_drugs …")
-    for row in load_jsonl("ansm_drugs", cache_dir):
-        substances = row.get("substances", [])
-        brand = (row.get("specialite_name") or "").strip()
-        cis = row.get("cis_code")
-        matched = False
-        for sub in substances:
-            if isinstance(sub, dict):
-                sub_name = sub.get("name") or ""
-            else:
-                sub_name = str(sub)
-            key = normalize(sub_name)
-            if key in canonical:
-                _add_brand(canonical[key], brand)
-                _add_country_id(canonical[key], "FR", str(cis) if cis else None)
-                matched = True
-                break
+    for row in load_jsonl("ansm_drugs", cache_dir, damaged):
+        # A salt and its active part have one link number: they are one substance.
+        # Older harvests have no link, so there the names with a row count.
+        linked: dict = {}
+        for number, sub in enumerate(row.get("substances") or []):
+            if not isinstance(sub, dict):
+                sub = {"name": str(sub)}
+            linked.setdefault(sub.get("link") or -number, []).append(sub.get("name") or "")
+        names = [next((n for n in found if normalize(n) in canonical), found[0]) for found in linked.values()]
+        if not any(isinstance(sub, dict) and "link" in sub for sub in row.get("substances") or []):
+            names = [n for n in names if normalize(n) in canonical] or names
+        _add_product(canonical, ";".join(names), "ansm_drugs", "FR", separators=";",
+                     brand=(row.get("specialite_name") or "").strip(), id_val=str(row.get("cis_code") or ""),
+                     status=row.get("status") or "")
 
     # --- Spain: AEMPS ---
     print("  aemps_drugs …")
-    for row in load_jsonl("aemps_drugs", cache_dir):
-        inn = (row.get("vtm") or "").strip()
-        key = normalize(inn)
-        if key in canonical:
-            _add_brand(canonical[key], (row.get("nombre") or "").strip())
-            _add_country_id(canonical[key], "ES", row.get("nregistro"))
+    for row in load_jsonl("aemps_drugs", cache_dir, damaged):
+        _add_product(canonical, row.get("vtm") or "", "aemps_drugs", "ES",
+                     brand=(row.get("nombre") or "").strip(), id_val=str(row.get("nregistro") or ""))
 
     # --- Brazil: ANVISA ---
     print("  anvisa_drugs …")
-    for row in load_jsonl("anvisa_drugs", cache_dir):
-        inn = (row.get("principio_ativo") or "").strip()
-        key = normalize(inn)
-        if key in canonical:
-            _add_brand(canonical[key], (row.get("nome_produto") or "").strip())
-            _add_country_id(canonical[key], "BR", row.get("numero_registro"))
+    for row in load_jsonl("anvisa_drugs", cache_dir, damaged):
+        _add_product(canonical, row.get("principio_ativo") or "", "anvisa_drugs", "BR", separators=r";|\+|,",
+                     brand=(row.get("nome_produto") or "").strip(), id_val=str(row.get("numero_registro") or ""),
+                     status=row.get("situacao") or "")
 
     # --- Turkey: TITCK ---
     print("  titck_drugs …")
-    for row in load_jsonl("titck_drugs", cache_dir):
-        inn = (row.get("atc_adi") or "").strip()
-        key = normalize(inn)
-        if key in canonical:
-            _add_brand(canonical[key], (row.get("ilac_adi") or "").strip())
-            _add_country_id(canonical[key], "TR", str(row["barkod"]) if row.get("barkod") else None)
+    for row in load_jsonl("titck_drugs", cache_dir, damaged):
+        _add_product(canonical, row.get("atc_adi") or "", "titck_drugs", "TR", separators=r";|\+|,|\band\b",
+                     brand=(row.get("ilac_adi") or "").strip(), id_val=str(row.get("barkod") or ""))
 
-    # --- Switzerland: Swissmedic (heilmittelcode = ATC, match by ATC) ---
+    # --- Switzerland: Swissmedic (match by ATC) ---
     print("  swissmedic_drugs …")
     # Build ATC → entry index for swissmedic
-    atc_index: dict[str, list[dict]] = {}
-    for e in set(id(v) for v in canonical.values()):
-        pass  # just avoiding re-indexing; do it simply
     atc_to_entries: dict[str, list] = {}
     for e in {id(v): v for v in canonical.values()}.values():
         for atc in e.get("atc_codes", []):
             atc_to_entries.setdefault(atc, []).append(e)
-    for row in load_jsonl("swissmedic_drugs", cache_dir):
+    for row in load_jsonl("swissmedic_drugs", cache_dir, damaged):
         atc = (row.get("heilmittelcode") or "").strip()
         brand = (row.get("bezeichnung") or "").strip()
         zul = row.get("zulassungsnummer")
@@ -313,74 +673,70 @@ def build(cache_dir: Path, output_dir: Path):
 
     # --- Netherlands: CBG ---
     print("  cbg_drugs …")
-    for row in load_jsonl("cbg_drugs", cache_dir):
-        subs = row.get("werkzamestoffen") or ""
+    for row in load_jsonl("cbg_drugs", cache_dir, damaged):
+        substances = row.get("werkzamestoffen") or ""
+        if isinstance(substances, list):
+            substances = "#".join(map(str, substances))
         brand = (row.get("productnaam") or "").strip()
-        reg = row.get("registratienummer")
-        atc = (row.get("atc") or "").strip()
-        matched = False
-        # Try substance name first
-        for sub in (subs if isinstance(subs, list) else [subs]):
-            key = normalize(str(sub))
-            if key in canonical:
-                _add_brand(canonical[key], brand)
-                _add_country_id(canonical[key], "NL", str(reg) if reg else None)
-                matched = True
-                break
-        if not matched and atc:
-            for e in atc_to_entries.get(atc, []):
-                _add_brand(e, brand)
-                _add_country_id(e, "NL", str(reg) if reg else None)
+        reg = str(row.get("registratienummer") or "")
+        if not _add_product(canonical, substances, "cbg_drugs", "NL", separators="#", brand=brand, id_val=reg):
+            combination = len(_parts(substances, "#")) > 1
+            for e in atc_to_entries.get((row.get("atc") or "").strip(), []):
+                # The code of a combination can also stand at one of its substances.
+                if not combination or len(_parts(e["inn"], _NAME_SEPARATORS)) > 1:
+                    _add_brand(e, brand)
+                    _add_country_id(e, "NL", reg)
 
     # --- Sweden: FASS (no INN — skip matching) ---
     # fass_drugs has no reliable INN field; skip
 
     # --- New Zealand: PHARMAC ---
     print("  pharmac_drugs …")
-    for row in load_jsonl("pharmac_drugs", cache_dir):
-        inn = (row.get("chemical") or "").strip()
-        key = normalize(inn)
-        if key in canonical:
-            _add_brand(canonical[key], (row.get("brand") or "").strip())
-            _add_country_id(canonical[key], "NZ", str(row["pharmacode"]) if row.get("pharmacode") else None)
+    for row in load_jsonl("pharmac_drugs", cache_dir, damaged):
+        _add_product(canonical, row.get("chemical") or "", "pharmac_drugs", "NZ", separators=r";|\+|\bwith\b|\band\b",
+                     brand=(row.get("brand") or "").strip(), id_val=str(row.get("pharmacode") or ""))
 
     # --- Japan: PMDA ---
     print("  pmda_drugs …")
-    for row in load_jsonl("pmda_drugs", cache_dir):
-        inn = (row.get("nonproprietary_name") or "").strip()
-        key = normalize(inn)
-        if key in canonical:
-            _add_brand(canonical[key], (row.get("brand_name") or "").strip())
+    for row in load_jsonl("pmda_drugs", cache_dir, damaged):
+        _add_product(canonical, row.get("nonproprietary_name") or "", "pmda_drugs", "JP", separators=r";|\+|/|\band\b",
+                     brand=(row.get("brand_name") or "").strip())
 
     # --- Chile: ISP (no INN — skip) ---
 
     # --- Argentina: ANMAT ---
     print("  anmat_drugs …")
-    for row in load_jsonl("anmat_drugs", cache_dir):
-        inn = (row.get("nombre_generico") or "").strip()
-        key = normalize(inn)
-        if key in canonical:
-            _add_brand(canonical[key], (row.get("nombre_comercial") or "").strip())
-            _add_country_id(canonical[key], "AR", row.get("numero_certificado"))
+    for row in load_jsonl("anmat_drugs", cache_dir, damaged):
+        _add_product(canonical, row.get("nombre_generico") or "", "anmat_drugs", "AR",
+                     brand=(row.get("nombre_comercial") or "").strip(), id_val=str(row.get("numero_certificado") or ""))
 
     # --- Russia: GRLS ---
     print("  grls_drugs …")
-    for row in load_jsonl("grls_drugs", cache_dir):
-        inn = (row.get("inn_mnn") or "").strip()
-        key = normalize(inn)
-        if key in canonical:
-            _add_brand(canonical[key], (row.get("trade_name") or "").strip())
-            _add_country_id(canonical[key], "RU", row.get("reg_number"))
+    for row in load_jsonl("grls_drugs", cache_dir, damaged):
+        _add_product(canonical, row.get("inn_mnn") or "", "grls_drugs", "RU",
+                     brand=(row.get("trade_name") or "").strip(), id_val=str(row.get("reg_number") or ""))
 
     # --- Italy: CODIFA (no INN — skip) ---
 
     # --- OpenFDA labels (extra brand name source) ---
     print("  openfda_labels …")
-    for row in load_jsonl("openfda_labels", cache_dir):
-        inn = (row.get("generic_name") or row.get("substance_name") or "").strip()
-        key = normalize(inn)
-        if key in canonical:
-            _add_brand(canonical[key], (row.get("brand_name") or "").strip())
+    uniis = {row["unii"]: row.get("name") or row.get("preferred_name") or ""
+             for source in ("drugbank_open", "who_inn")
+             for row in load_jsonl(source, cache_dir, damaged) if row.get("unii")}
+    warnings = _Warnings(canonical, shared, uniis)
+    for row in load_jsonl("openfda_labels", cache_dir, damaged):
+        if isinstance(row.get("substance_name"), str):
+            row["substance_name"] = [row["substance_name"]]
+        warnings.add(row)
+        generic, substances = row.get("generic_name") or "", row.get("substance_name") or []
+        names = [generic, *substances]
+        if len(_parts(";".join(substances), ";")) > 1:  # only the row of the combination itself
+            names = [generic] if len(_parts(generic, _NAME_SEPARATORS)) > 1 else []
+        for key in map(normalize, names):
+            if key in canonical:
+                _add_brand(canonical[key], (row.get("brand_name") or "").strip())
+    warnings.settle(complete=(cache_dir / "openfda_labels_checkpoint.json").exists()
+                    and "openfda_labels" not in incomplete and "openfda_labels" not in damaged)
 
     print(f"  After country datasets: {len(set(id(v) for v in canonical.values())):,} unique entries")
 
@@ -388,7 +744,7 @@ def build(cache_dir: Path, output_dir: Path):
     # Step 7: TripSit + Erowid (add new psychoactive entries)
     # ------------------------------------------------------------------
     print("Step 7: TripSit + Erowid …")
-    for row in load_jsonl("tripsit_drugs", cache_dir):
+    for row in load_jsonl("tripsit_drugs", cache_dir, damaged):
         name = row.get("pretty_name") or row.get("slug") or ""
         if not name:
             continue
@@ -396,18 +752,28 @@ def build(cache_dir: Path, output_dir: Path):
         if key not in canonical:
             e = _empty_entry(name)
             canonical[key] = e
-            # Index aliases
             for alias in row.get("aliases", []):
-                ak = normalize(alias)
-                if ak and ak not in canonical:
-                    canonical[ak] = e
+                _index_alias(canonical, shared, e, alias, "tripsit_drugs", first_wins=True)
         else:
             e = canonical[key]
-        e["categories"] = list(row.get("categories", []))
+        own = _is_own(e, name)
+        if own:
+            e["_synonym"].discard("categories")
+        elif not e["categories"]:
+            e["_synonym"].add("categories")
+        e["categories"] += [c for c in row.get("categories", []) if c not in e["categories"]]
         props = row.get("properties") or {}
-        e["tripsit_summary"] = props.get("summary") or row.get("summary")
+        summary, earlier = props.get("summary") or row.get("summary"), e["tripsit_summary"]
+        if not summary:
+            continue
+        # The last summary under the name of the row stays in the field.
+        last = own or not earlier or "tripsit_summary" in e["_synonym"]
+        if last:
+            e["tripsit_summary"] = None
+        _claim(e, "tripsit_summary", summary, "tripsit_drugs", fill=last, own=own)
+        _claim(e, "tripsit_summary", earlier, "tripsit_drugs", fill=False)
 
-    for row in load_jsonl("erowid_substances", cache_dir):
+    for row in load_jsonl("erowid_substances", cache_dir, damaged):
         name = row.get("name") or ""
         if not name:
             continue
@@ -416,52 +782,66 @@ def build(cache_dir: Path, output_dir: Path):
             e = _empty_entry(name)
             canonical[key] = e
             for alias in row.get("other_names", []):
-                ak = normalize(alias)
-                if ak and ak not in canonical:
-                    canonical[ak] = e
+                _index_alias(canonical, shared, e, alias, "erowid_substances", first_wins=True)
         else:
             e = canonical[key]
-        if row.get("family") and not e["categories"]:
-            e["categories"] = [row["family"]]
-        if not e["tripsit_summary"] and row.get("description"):
-            e["tripsit_summary"] = row["description"]
+        own = _is_own(e, name)
+        if row.get("family") and (not e["categories"] or own and "categories" in e["_synonym"]):
+            e["categories"] = [row["family"], *(c for c in e["categories"] if c != row["family"])]
+            if own:
+                e["_synonym"].discard("categories")
+            else:
+                e["_synonym"].add("categories")
+        if not e["tripsit_summary"] or own and "tripsit_summary" in e["_synonym"]:
+            _claim(e, "tripsit_summary", row.get("description"), "erowid_substances", own=own)
 
     # ------------------------------------------------------------------
     # Step 8: Pronunciations
     # ------------------------------------------------------------------
     print("Step 8: Pronunciations …")
-    for row in load_jsonl("wiktionary_pronunciations", cache_dir):
+    for row in load_jsonl("wiktionary_pronunciations", cache_dir, damaged):
         key = normalize(row.get("term", ""))
         if key in canonical:
-            lang = row.get("language") or "und"
-            ipa_list = row.get("ipa", [])
-            if ipa_list:
-                canonical[key].setdefault("ipa", {})[lang] = ipa_list
+            e, lang, ipa = canonical[key], row.get("language") or "und", row.get("ipa")
+            if ipa and _is_own(e, key):
+                e["ipa"][lang] = ipa
+            elif ipa:  # it is the sound of another word than the name of the row
+                e["synonym_pronunciations"].setdefault(key, {}).setdefault("ipa", {})[lang] = ipa
 
-    for row in load_jsonl("cmu_pronunciations", cache_dir):
+    for row in load_jsonl("cmu_pronunciations", cache_dir, damaged):
         key = normalize(row.get("term", ""))
-        if key in canonical:
-            if not canonical[key].get("arpabet"):
-                canonical[key]["arpabet"] = row.get("arpabet")
+        if key in canonical and row.get("arpabet"):
+            e = canonical[key]
+            spoken = e if _is_own(e, key) else e["synonym_pronunciations"].setdefault(key, {})
+            if not spoken.get("arpabet"):
+                spoken["arpabet"] = row["arpabet"]
 
     # ------------------------------------------------------------------
     # Step 9: Deduplicate and write
     # ------------------------------------------------------------------
     print("Step 9: Deduplicating and writing …")
-    seen_ids: set = set()
-    rows_out = []
-    for entry in canonical.values():
-        uid = entry.get("chembl_id") or entry.get("rxcui") or entry.get("inn")
-        if uid not in seen_ids:
-            seen_ids.add(uid)
-            # Clean up empty brand names
-            entry["brand_names"] = [b for b in entry["brand_names"] if b]
-            rows_out.append(entry)
+    for name in damaged:
+        incomplete.setdefault(name, "damaged")
+    rows_out = list({id(e): e for e in canonical.values()}.values())
+    for entry in rows_out:
+        del entry["_origin"], entry["_synonym"]
+        entry["incomplete_sources"] = incomplete
+        # A later source can confirm a code that was in doubt.
+        codes = [c for c in entry["conflicts"].pop("atc_codes", []) if c["value"] not in entry["atc_codes"]]
+        if codes:
+            entry["conflicts"]["atc_codes"] = codes
 
     output_path = output_dir / "unified_drugs.jsonl"
-    with open(output_path, "w", encoding="utf-8") as fh:
-        for row in rows_out:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    _write(output_path, (json.dumps(row, ensure_ascii=False) + "\n" for row in rows_out))
+    manifest = {
+        "rows": len(rows_out),
+        "complete": not incomplete,
+        "incomplete_sources": incomplete,
+        "damaged_lines": damaged,
+        "boxed_warning_labels_without_a_name": warnings.nameless,
+        "boxed_warning_labels_of_no_row": warnings.unknown,
+    }
+    _write(output_dir / "unified_drugs.manifest.json", [json.dumps(manifest, indent=2) + "\n"])
 
     # ------------------------------------------------------------------
     # Stats
@@ -480,6 +860,9 @@ def build(cache_dir: Path, output_dir: Path):
     print(f"  With ATC code:           {has_atc:>8,}")
     print(f"  With brand names:        {has_brand:>8,}")
     print(f"  With IPA pronunciation:  {has_ipa:>8,}")
+    print(f"  With a conflict:         {sum(1 for r in rows_out if r['conflicts']):>8,}")
+    print(f"  Boxed warning unknown:   {sum(1 for r in rows_out if r['black_box_warning'] is None):>8,}")
+    print(f"  Withdrawn is unknown:    {sum(1 for r in rows_out if r['withdrawn'] is None):>8,}")
     print("=" * 50)
 
 
@@ -487,17 +870,22 @@ def build(cache_dir: Path, output_dir: Path):
 # Entry point
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":
+def main(argv=None) -> None:
+    default = os.path.expanduser("~/.cache/metadatarr/scrapers/")
     parser = argparse.ArgumentParser(description="Build unified drugs JSONL dataset")
     parser.add_argument(
         "--output",
-        default=os.path.expanduser("~/.cache/metadatarr/scrapers/"),
+        default=default,
         help="Directory to write unified_drugs.jsonl (default: ~/.cache/metadatarr/scrapers/)",
     )
-    args = parser.parse_args()
+    parser.add_argument("--input", default=default,
+                        help="Directory with the harvested JSONL files (default: ~/.cache/metadatarr/scrapers/)")
+    args = parser.parse_args(argv)
 
-    cache_dir = Path(os.path.expanduser("~/.cache/metadatarr/scrapers/"))
     output_dir = Path(args.output)
     output_dir.mkdir(parents=True, exist_ok=True)
+    build(Path(args.input), output_dir)
 
-    build(cache_dir, output_dir)
+
+if __name__ == "__main__":
+    main()

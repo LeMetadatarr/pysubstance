@@ -48,18 +48,55 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 | `max_phase` | integer or null | ChEMBL clinical development phase. |
 | `molecule_type` | string or null | ChEMBL molecule type. |
 | `first_approval` | integer or null | First approval year when known. |
-| `withdrawn` | boolean | Whether ChEMBL marks the drug as withdrawn. |
+| `withdrawn` | true or null | True when ChEMBL marks the drug as withdrawn in at least one country. **Null means unknown, not "still on the market".** No source states that a drug is not withdrawn, so the value is never false. |
+| `black_box_warning` | boolean or null | Whether the drug has a boxed warning, from ChEMBL and the openFDA labels. **False means that no label with a name has a warning. It does not prove that the drug has none**: 61% of the labels with a boxed warning have no name and are not used. **Null means unknown, not "no warning".** See [Boxed warnings](#boxed-warnings). |
+| `chembl_flags` | object or null | `withdrawn_flag` and `black_box_warning` as ChEMBL gives them. ChEMBL documents 0 as the default value of both, so 0 does not say that there is no warning. |
 | `usan_stem` | string or null | USAN stem when available. |
 | `molecular_formula` | string or null | Molecular formula from KEGG or ChEMBL. |
 | `smiles` | string or null | Canonical SMILES. |
 | `inchi` | string or null | Standard InChI. |
-| `synonyms` | list of strings | Substance synonyms. |
+| `synonyms` | list of strings | Substance synonyms. See [Find a substance](#find-a-substance). |
 | `brand_names` | list of strings | Brand names from national registries and FDA sources. |
 | `country_ids` | object | Mapping from country code to lists of local registration identifiers. |
+| `country_status` | object | Country code, then registration identifier, then the list of statuses that the registry gives. |
+| `combinations` | list of objects | Products and labels that have this substance and others: `source`, `country`, `brand`, `id`, `status`, `substances`, and `boxed_warning` when the label has one. |
 | `ipa` | object | Mapping from language code to IPA pronunciations when available. |
 | `arpabet` | string or null | ARPABET pronunciation when available. |
+| `synonym_pronunciations` | object | Pronunciations of synonyms of the row: the word in lower case, then its `ipa` and `arpabet`. `ipa` and `arpabet` of the row are only for `inn`. |
 | `categories` | list of strings | Psychoactive or therapeutic categories. |
 | `tripsit_summary` | string or null | Harm-reduction summary when available. |
+| `conflicts` | object | Field name to the list of values that the sources do not agree on. Each item has `source` and `value`. When two ChEMBL molecules have one name, the last one fills the row. A record with the name of the row wins over one that came through a synonym. |
+| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). Empty when the build had every source. |
+
+A combination product gives no brand name, identifier or warning to its single substances. It stands in their `combinations`, and in a row of its own when a source has one for the combination, for example EMA.
+
+#### Find a substance
+
+A name can be a synonym of its row: vitamin D3 stands in the row CHOLECALCIFEROL, and acetylsalicylic acid in the row ASPIRIN. Search `inn` and `synonyms`, and ignore the case.
+
+```python
+import json
+
+def find(name, path="unified_drugs.jsonl"):
+    with open(path, encoding="utf-8") as rows:
+        for row in map(json.loads, rows):
+            if name.lower() in (n.lower() for n in [row["inn"], *row["synonyms"]]):
+                yield row
+```
+
+#### Boxed warnings
+
+- `true`: ChEMBL reports a warning, or a label of the substance, or of one of its salts or forms, has one.
+- `false`: the harvest of the openFDA labels is complete, at least one label of the substance was found, none of its labels that have a name has a boxed warning (a label of a combination included), and ChEMBL reports none for the substance or another form of it.
+- `null`: unknown. The labels are absent or cut, or no label of the substance was found, or a label with a warning can be of this substance but the join is not certain, for example because two substances share the name, or ChEMBL reports a warning for another form of the substance. In the last two cases `conflicts` has the warning: the `name` on the label and its `labels` (openFDA `set_id`), or the `name` of the other form.
+
+Never show `null` as "no warning". Many labels cannot be joined: 20,566 of the 33,563 openFDA labels with a boxed warning (61%, openFDA data of 2026-12-21) have no substance name, generic name or UNII. They change no row, so `false` speaks only for the labels that have a name.
+
+A label is joined on `substance_name` and UNII first, then on `generic_name` without the words of salts and dosage forms. The harvest is complete when `openfda_labels_checkpoint.json` beside it says so. Without that file, or when the labels file has a damaged line, no value is `false`.
+
+### `unified_drugs.manifest.json`
+
+The build writes this file beside the dataset. It has the number of `rows`, `complete` (boolean), `incomplete_sources`, `damaged_lines` (for each source, how many lines were skipped and how many had bytes that are not UTF-8), and two counts of labels with a boxed warning that no row shows: `boxed_warning_labels_without_a_name` and `boxed_warning_labels_of_no_row`.
 
 ## How to generate it
 
@@ -77,6 +114,8 @@ pysubstance-harvest openfda_labels --output ~/.cache/metadatarr/scrapers/
 # then fold all harvested JSONL files into one unified dataset
 python -m pysubstance.unified --output ~/.cache/metadatarr/scrapers/
 ```
+
+`--input` names the folder of the harvested files. The default is `~/.cache/metadatarr/scrapers/`, also when `--output` names another folder. A harvest that did not reach its end is used as it is, with a warning, and the rows and the manifest name it.
 
 The individual harvests are resumable. You can stop any harvester with Ctrl-C and rerun the same command to continue from the last checkpoint.
 
