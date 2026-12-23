@@ -74,7 +74,7 @@ A Dutch product (`cbg_drugs`) joins on its substance name first, then on the sam
 
 Other products join on the ATC field, which has a code and an English name. The row must have both, and the English name must be that of the Dutch substance. So an epoetin with `B03XA01 - Erythropoietin` does not join EPOETIN BETA.
 
-The salt rule of this step: a salt without a row of its own joins its parent substance, a salt in the ATC name must also stand in the Dutch name, and a product never joins the row of another salt. MYCOFENOLAATMOFETIL is not a salt of mycophenolic acid, so it does not join that row. A product that fails one of these checks joins no row.
+The salt rule of this step: a salt without a row of its own joins its parent substance, a salt in the ATC name must also stand in the Dutch name, and a product never joins the row of another salt. So a product of hydrocortisone sodium succinate does not join HYDROCORTISONE SODIUM PHOSPHATE. MYCOFENOLAATMOFETIL is not a salt of mycophenolic acid, so it does not join that row. A product that fails one of these checks joins no row.
 
 #### Find a substance
 

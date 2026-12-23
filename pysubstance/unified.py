@@ -313,41 +313,48 @@ def _add_product(canonical: dict, name: str, source: str, country: str, separato
 
 
 _COMBINATION = re.compile(r"/|\+|\band\b|\bwith\b|\bcombinations?\b", re.IGNORECASE)
-#: Spellings that differ between Dutch and English: fenytoïne, phenytoin.
-_SPELLINGS = (("ph", "f"), ("ae", "e"), ("oe", "e"), ("h", ""), ("y", "i"), ("j", "i"), ("c", "k"), ("z", "s"),
-              ("e", ""), ("natrium", "sodium"), ("kalium", "potassium"), ("watrstof", "idrogn"))
+#: Spellings that differ between Dutch and English: fenytoïne, phenytoin. An "h" that starts "hydro" stays: it can
+#: be that of the salt, as in METHYLFENIDAATHYDROCHLORIDE.
+_SPELLINGS = tuple((re.compile(given), common) for given, common in (
+    (r"([rtc])h(?!ydr|emi)", r"\1"), ("ph(?!ydr|emi)", "f"), ("ae|oe", "e"), ("[yj]", "i"), ("c", "k"), ("z", "s"),
+    ("natrium", "sodium"), ("kalium", "potassium"), ("waterstof", "hidrogen"),
+    ("propaandiol", "propanediol"), ("iet$", "ite"), (r"([aeiou])\1+", r"\1")))
 #: More salts, esters and solvents that the Dutch list adds to a name.
 _DUTCH_SALT_WORDS = _SALT_WORDS | frozenset("""
-    acetonide acetonsolvate anhydride benzoate butanol butylamine choline cilexetil citroenzuur cyclamate decanoate
-    diacetate diadipate dibesilate dibromide dichloride diethylamine difumarate digluconate dihydrobromide dihydrogen
-    dimaleate dimeglumine dimesilate dimethylsulfoxide dipalmitate dipotassium dipropionate ditartrate ditosilate
-    embonate enantate ethylsuccinate etiprate furoate hemi hemisuccinate hemitartrate hexacetonide hippurate hydrogen
-    isetionate lactobionate methylsulfate monofumarate monopotassium olamine palmitate pamoatinezuur
-    pentahydrochloride pivalate propanediol propanolsolvate propionate propyleneglycolate pyroglutaminezuur resinate
-    solvate tert tetrahydrochloride tetrasodium trifenatate trifluoracetate trometamol undecanoate valerate xinafoate
+    acetonide acetonsolvate anhydride benzoate butanol butylamine choline cilexetil citroenzuur cyclamate
+    decanoate diacetate diadipate diaspartate dibesilate dibromide dichloride diethylamine difumarate digluconate
+    dihydrobromide dihydrogen dimaleate dimeglumine dimesilate dimethylsulfoxide dinitrate dipalmitate dipotassium
+    dipropionate ditartrate ditosilate embonate enantate ethylsuccinate etiprate furoate hemi hemisuccinate
+    hemitartrate hexacetonide hippurate hydrogen isetionate lactobionate methylsulfate monofumarate mononitrate
+    monopotassium olamine palmitate pamoatinezuur pentahydrochloride pivalate propanediol propanolsolvate
+    propionate propyleneglycolate pyroglutaminezuur resinate solvate tert tetrahydrochloride tetrasodium
+    trifenatate trifluoracetate trometamol undecanoate valerate xinafoate
 """.split())
+
+
+def _letters(word: str) -> str:
+    """A word in one spelling for Dutch and English. One with a digit and a roman number stay as they are."""
+    if not re.search(r"\d|^[ivx]+[a-z]?$", word):
+        for given, common in _SPELLINGS:
+            word = given.sub(common, word)
+    return word
+
+
+_SALT = "|".join(sorted({_letters(w).removesuffix("e") for w in _DUTCH_SALT_WORDS}, key=len, reverse=True))
+_SALTS = re.compile(f"(({_SALT})e?)*")
+_ACID = re.compile("(ium|ine?)?sur|at")
+#: The "e" at the end of a word or before its salts: amlodipine, AMLODIPINEBESILAAT. Any other "e" counts, as in
+#: maleate and malate.
+_LAST_E = re.compile(f"(?<=.)e(?=(({_SALT})e?)*$)")
 
 
 @lru_cache(maxsize=None)
 def _spelling(name: str) -> str:
-    """``name`` in one spelling for Dutch and English, without spaces and "e".
-
-    A word with a digit and a roman number stay as they are.
-    """
-    out = []
-    for word in re.findall(r"[a-z0-9]+", "".join(
-            c for c in unicodedata.normalize("NFKD", name.lower()) if not unicodedata.combining(c))):
-        if not re.search(r"\d|^[ivx]+[a-z]?$", word):
-            for given, common in _SPELLINGS:
-                word = word.replace(given, common)
-            word = re.sub(r"([aiou])\1+", r"\1", word)
-        out.append(word)
-    return "".join(out)
+    """``name`` in one spelling for Dutch and English, without spaces."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", name.lower()) if not unicodedata.combining(c))
+    return "".join(_LAST_E.sub("", _letters(word)) for word in re.findall(r"[a-z0-9]+", plain))
 
 
-_SALT = "|".join(sorted({_spelling(w) for w in _DUTCH_SALT_WORDS}, key=len, reverse=True))
-_SALTS = re.compile(f"({_SALT})*")
-_ACID = re.compile("(ium|in)?sur|at")
 #: Water of crystallisation, the number of a food additive, a proportion or form of the salt, the size of a macrogol:
 #: "2,5-WATER", "(E 330)", "0,5-SULFAAT", "(S)-MALAAT", "(4:3)", "MACROGOL 4000".
 _NOT_NAME = re.compile(
@@ -414,8 +421,8 @@ def _entry_of_atc(canonical: dict, atc_to_entries: dict, field: str, substances:
             named = canonical.get(normalize(name))
             holders = [e for e in holders if (e is named if named is not None
                                               else _base(name) and _base(e["inn"]) == _base(name))]
-            if not combination and salts[0]:  # a row of another salt is not that of the product
-                holders = [e for e in holders if not _salts(e["inn"]) or _salts(e["inn"]) & salts[0]]
+            if not combination:  # a row of another salt is not that of the product
+                holders = [e for e in holders if _salts(e["inn"]) <= salts[0]]
         if len(holders) == 1:
             found[id(holders[0])] = holders[0]
     return next(iter(found.values())) if len(found) == 1 else None

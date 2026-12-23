@@ -657,7 +657,7 @@ def test_dutch_product_of_one_substance_joins_no_combination(build):
     ("LEVOCETIRIZINE", "Cetirizine"), ("ESOMEPRAZOL", "Omeprazole"), ("DEXIBUPROFEN", "Ibuprofen"),
     ("TENOFOVIRALAFENAMIDE", "Tenofovir disoproxil"), ("DIHYDROCODEINE", "Codeine"),
     ("ETOFYLLINE", "Theophylline"), ("THEOFYLLINE", "Etofylline"), ("CYSTAMINE", "Cysteamine"),
-    ("CYSTEINE", "Cystine"), ("COLCHICEINE", "Colchicine"), ("ZORUBICINE", "Esorubicin"),
+    ("CYSTEINE", "Cystine"), ("COLCHICEINE", "Colchicine"), ("ZORUBICINE", "Esorubicin"), ("VITAMINE E", "Vitamin"),
     ("CALCIUMLEVOFOLINAAT", "Calcium folinate"), ("HYDROXYCHLOROQUINE", "Chloroquine"),
 ])
 def test_dutch_product_does_not_join_a_relative_by_a_wrong_code(build, substance, name):
