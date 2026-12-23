@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
@@ -308,6 +309,62 @@ def _add_product(canonical: dict, name: str, source: str, country: str, separato
     _add_brand(entry, brand)
     _add_country_id(entry, country, id_val, status)
     return True
+
+
+_COMBINATION = re.compile(r"/|\+|\band\b|\bwith\b|\bcombinations?\b", re.IGNORECASE)
+#: Spellings that differ between Dutch and English: fenytoïne, phenytoin.
+_SPELLINGS = (("ph", "f"), ("th", "t"), ("ch", "c"), ("ae", "e"), ("oe", "e"), ("y", "i"), ("j", "i"), ("c", "k"),
+              ("z", "s"))
+_DUTCH_CATION = re.compile(r"(di|tri)?(natrium|kalium|kalsium|magnesium)")
+
+
+def _spelling(word: str) -> str:
+    """``word`` in one spelling for Dutch and English, only letters and digits."""
+    word = "".join(c for c in unicodedata.normalize("NFKD", word.lower()) if c.isascii() and c.isalnum())
+    for given, common in _SPELLINGS:
+        word = word.replace(given, common)
+    return re.sub(r"([a-z])\1+", r"\1", word)
+
+
+def _is_dutch_name_of(dutch: str, name: str) -> bool:
+    """Whether a Dutch substance starts with the English name of an ATC code.
+
+    A registry also gives the code of a relative: diamorfine has that of morphine.
+    """
+    words = [w for w in _words(re.sub(r"ic acid\b", "", name, flags=re.IGNORECASE)) if w not in _SALT_WORDS]
+    stems = [re.sub(r"(?<=...)[aeiou]+$", "", _spelling(w)) for w in words]
+    if not stems or len(stems[0]) < 4:
+        return False
+    found = _spelling(dutch)
+    return (found.startswith(stems[0]) or _DUTCH_CATION.sub("", found, count=1).startswith(stems[0])) and all(
+        stem in found for stem in stems)
+
+
+def _entry_of_atc(canonical: dict, atc_to_entries: dict, field: str, substances: list) -> Optional[dict]:
+    """The one row that a Dutch ATC field names, for example "L01BA04 - Pemetrexed".
+
+    The row must have the code and the name, and the name must be that of the
+    substance. A code can be of a group: all the epoetins have B03XA01, and
+    ChEMBL has it at one of them only.
+    """
+    combination = len(substances) > 1
+    found = {}
+    for item in field.split("#"):
+        code, _, name = item.strip().partition(" - ")
+        # The code of a combination can also stand at one of its substances.
+        holders = [e for e in atc_to_entries.get(code.strip(), [])
+                   if (len(_parts(e["inn"], _NAME_SEPARATORS)) > 1 if combination
+                       else not _COMBINATION.search(e["inn"]))]
+        if name:
+            first = _parts(name, _NAME_SEPARATORS)[:1] if combination else [name]
+            if not any(_is_dutch_name_of(s, n) for s in substances for n in first):
+                continue
+            named = canonical.get(normalize(name))
+            holders = [e for e in holders if (e is named if named is not None
+                                              else _base(name) and _base(e["inn"]) == _base(name))]
+        if len(holders) == 1:
+            found[id(holders[0])] = holders[0]
+    return next(iter(found.values())) if len(found) == 1 else None
 
 
 # ---------------------------------------------------------------------------
@@ -680,12 +737,10 @@ def build(cache_dir: Path, output_dir: Path):
         brand = (row.get("productnaam") or "").strip()
         reg = str(row.get("registratienummer") or "")
         if not _add_product(canonical, substances, "cbg_drugs", "NL", separators="#", brand=brand, id_val=reg):
-            combination = len(_parts(substances, "#")) > 1
-            for e in atc_to_entries.get((row.get("atc") or "").strip(), []):
-                # The code of a combination can also stand at one of its substances.
-                if not combination or len(_parts(e["inn"], _NAME_SEPARATORS)) > 1:
-                    _add_brand(e, brand)
-                    _add_country_id(e, "NL", reg)
+            entry = _entry_of_atc(canonical, atc_to_entries, row.get("atc") or "", _parts(substances, "#"))
+            if entry is not None:
+                _add_brand(entry, brand)
+                _add_country_id(entry, "NL", reg)
 
     # --- Sweden: FASS (no INN — skip matching) ---
     # fass_drugs has no reliable INN field; skip

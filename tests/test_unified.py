@@ -574,6 +574,15 @@ def test_swiss_product_joins_by_its_atc_code(build):
     ("PARACETAMOLUM", "N02BE01", {"PARACETAMOL": ["N02BE01"]}, "PARACETAMOL"),
     # The code is of a group, and ChEMBL has it at one member.
     ("EPOËTINE ALFA", "B03XA01 - Erythropoietin", {"EPOETIN BETA": ["B03XA01"]}, None),
+    # The registry has no code for the substance and uses that of a relative.
+    ("DIAMORFINE", "N02AA01 - Morphine", {"MORPHINE": ["N02AA01"]}, None),
+    ("FOSAPREPITANTDIMEGLUMINE", "A04AD12 - Aprepitant", {"APREPITANT": ["A04AD12"]}, None),
+    ("OPICAPON", "N07BA04 - Cytisinicline", {"CYTISINICLINE": ["N07BA04"]}, None),
+    # Dutch and English spelling.
+    ("MORFINESULFAAT 5-WATER", "N02AA01 - Morphine", {"MORPHINE": ["N02AA01"]}, "MORPHINE"),
+    ("FENYTOÏNE NATRIUM", "N03AB02 - Phenytoin", {"PHENYTOIN": ["N03AB02"]}, "PHENYTOIN"),
+    ("NATRIUMIBANDRONAAT 1-WATER", "M05BA06 - Ibandronic Acid", {"IBANDRONIC ACID": ["M05BA06"]}, "IBANDRONIC ACID"),
+    ("BROOMHEXINEHYDROCHLORIDE", "R05CB02 - Bromhexine", {"BROMHEXINE": ["R05CB02"]}, "BROMHEXINE"),
     # The registry names two substances, or one that does not have the code.
     ("PREDNISOLON", "H02AB06 - Prednisolone#S01BA03 - Cortisone",
      {"PREDNISOLONE": ["H02AB06"], "CORTISONE": ["S01BA03"]}, None),

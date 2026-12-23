@@ -70,6 +70,8 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 
 A combination product gives no brand name, identifier or warning to its single substances. It stands in their `combinations`, and in a row of its own when a source has one for the combination, for example EMA.
 
+A Dutch product (`cbg_drugs`) joins on its substance name first. The names are Dutch, so many have no row. These products join on the ATC field, which has a code and an English name. The row must have both, and the English name must be that of the Dutch substance. So a product of diamorfine with `N02AA01 - Morphine` does not join MORPHINE, and an epoetin with `B03XA01 - Erythropoietin` does not join EPOETIN BETA. A product that fails one of these checks joins no row.
+
 #### Find a substance
 
 A name can be a synonym of its row: vitamin D3 stands in the row CHOLECALCIFEROL, and acetylsalicylic acid in the row ASPIRIN. Search `inn` and `synonyms`, and ignore the case.
