@@ -129,6 +129,8 @@ python -m pysubstance.unified --output ~/.cache/metadatarr/scrapers/
 
 The individual harvests are resumable. You can stop any harvester with Ctrl-C and rerun the same command to continue from the last checkpoint.
 
+When a `--refresh` of `drugbank_open` lacks rows of the old file, the old file stays as `drugbank_open.jsonl.kept-1`, or the next free number, with a warning. This is so also for a drug that DrugBank removed, because a CSV file that was cut short looks the same.
+
 ## Worth publishing on Hugging Face?
 
 Yes. The raw sources are public government and scientific databases. The unified view combines identifiers, structures, classifications, brand names, and country registrations into one normalized dataset that is useful for pharmacovigilance and medical informatics research. Review the terms of each source before redistribution.
