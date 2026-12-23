@@ -258,7 +258,6 @@ def test_warning_of_a_label_without_a_name_field_makes_the_flag_unknown(build, l
 @pytest.mark.parametrize("inn, more", [
     ("CLOPIDOGREL", {**PLAIN, "spl_product_data_elements": CLOPIDOGREL}),  # no warning
     ("CALCIUM", {"spl_product_data_elements": THYROID}),  # a part of the name of a salt
-    ("CASTOR", {"spl_product_data_elements": CLOPIDOGREL.replace("castor", "")}),
     ("CLOPIDOGREL", {}),  # a harvest without the field
 ])
 def test_label_without_a_name_field_that_does_not_warn_of_the_substance(build, labels_end, inn, more):

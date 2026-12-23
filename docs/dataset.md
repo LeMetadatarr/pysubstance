@@ -13,7 +13,7 @@ Each harvester writes one JSONL file in the output directory. The package also p
 Each raw harvester emits one row per source record. The exact schema depends on the source. Examples include:
 
 - `chembl_drugs`: `chembl_id`, `pref_name`, `max_phase`, `molecule_type`, `first_approval`, `atc_classifications`, `usan_stem`, `withdrawn_flag`, `synonyms`, `pubchem_cid`, `inchi`, `canonical_smiles`.
-- `openfda_labels`: `set_id`, `brand_name`, `generic_name`, `manufacturer_name`, `product_type`, `route`, `substance_name`, `ndc`, `rxcui`, `indications_and_usage`, `warnings`, `boxed_warning`.
+- `openfda_labels`: `set_id`, `brand_name`, `generic_name`, `manufacturer_name`, `product_type`, `route`, `substance_name`, `ndc`, `rxcui`, `indications_and_usage`, `warnings`, `boxed_warning`, `spl_product_data_elements`.
 - `fda_ndc`: `product_ndc`, `generic_name`, `brand_name`, `labeler_name`, `dosage_form`, `route`, `substance_name`, `marketing_start_date`.
 - `who_atc`: `atc_code`, `name`, `ddd`, `uom`, `adm_r`, `level1_code`, `level1_name`, `level2_code`, `level2_name`, `level3_code`, `level3_name`, `level4_code`, `level4_name`.
 - `pubchem_compounds`: `cid`, `iupac_name`, `molecular_formula`, `molecular_weight`, `canonical_smiles`, `inchi`, `inchikey`, `charge`, `xlogp`, `exact_mass`, `synonyms`.
@@ -49,7 +49,7 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 | `molecule_type` | string or null | ChEMBL molecule type. |
 | `first_approval` | integer or null | First approval year when known. |
 | `withdrawn` | true or null | True when ChEMBL marks the drug as withdrawn in at least one country. **Null means unknown, not "still on the market".** No source states that a drug is not withdrawn, so the value is never false. |
-| `black_box_warning` | boolean or null | Whether the drug has a boxed warning, from ChEMBL and the openFDA labels. **False means that no label with a name has a warning. It does not prove that the drug has none**: 61% of the labels with a boxed warning have no name and are not used. **Null means unknown, not "no warning".** See [Boxed warnings](#boxed-warnings). |
+| `black_box_warning` | boolean or null | Whether the drug has a boxed warning, from ChEMBL and the openFDA labels. **False means that no label that names the drug has a warning. It does not prove that the drug has none.** **Null means unknown, not "no warning".** See [Boxed warnings](#boxed-warnings). |
 | `chembl_flags` | object or null | `withdrawn_flag` and `black_box_warning` as ChEMBL gives them. ChEMBL documents 0 as the default value of both, so 0 does not say that there is no warning. |
 | `usan_stem` | string or null | USAN stem when available. |
 | `molecular_formula` | string or null | Molecular formula from KEGG or ChEMBL. |
@@ -93,10 +93,12 @@ def find(name, path="unified_drugs.jsonl"):
 #### Boxed warnings
 
 - `true`: ChEMBL reports a warning, or a label of the substance, or of one of its salts or forms, has one.
-- `false`: the harvest of the openFDA labels is complete, at least one label of the substance was found, none of its labels that have a name has a boxed warning (a label of a combination included), and ChEMBL reports none for the substance or another form of it.
-- `null`: unknown. The labels are absent or cut, or no label of the substance was found, or a label with a warning can be of this substance but the join is not certain, for example because two substances share the name, or ChEMBL reports a warning for another form of the substance. In the last two cases `conflicts` has the warning: the `name` on the label and its `labels` (openFDA `set_id`), or the `name` of the other form.
+- `false`: the harvest of the openFDA labels is complete, at least one label of the substance was found, no label with a boxed warning names the substance (a label of a combination included, and a label that has it in its list of ingredients), and ChEMBL reports none for the substance or another form of it.
+- `null`: unknown. The labels are absent or cut, or no label of the substance was found, or a label with a warning can be of this substance but the join is not certain, for example because two substances share the name or because the label gives only a list of ingredients, or ChEMBL reports a warning for another form of the substance. In the last two cases `conflicts` has the warning: the `name` on the label and its `labels` (openFDA `set_id`), or the `name` of the other form. A name from a list of ingredients has at most 10 `labels`.
 
-Never show `null` as "no warning". Many labels cannot be joined: 20,566 of the 33,563 openFDA labels with a boxed warning (61%, openFDA data of 2026-12-21) have no substance name, generic name or UNII. They change no row, so `false` speaks only for the labels that have a name.
+Never show `null` as "no warning". 20,566 of the 33,563 openFDA labels with a boxed warning (61%, openFDA data of 2026-12-21) have no substance name, generic name or UNII. 20,486 of these have `spl_product_data_elements`, a text with the brand name and all ingredients. The text does not say which ingredient is active, so a label of this kind never gives `true`, and an inactive ingredient, for example mannitol, is `null` too. A salt without another word, for example sodium chloride, is not searched in the text, because it is also a part of other names.
+
+A harvest from before this field was stored has no `spl_product_data_elements`. Its labels without a name change no row, and `false` speaks only for the labels that have a name. Harvest `openfda_labels` again.
 
 A label is joined on `substance_name` and UNII first, then on `generic_name` without the words of salts and dosage forms. The harvest is complete when `openfda_labels_checkpoint.json` beside it says so. Without that file, or when the labels file has a damaged line, no value is `false`.
 
