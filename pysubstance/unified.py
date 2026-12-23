@@ -431,7 +431,7 @@ def _entry_of_atc(canonical: dict, atc_to_entries: dict, field: str, substances:
 #: Latin forms: natrii, natricum, oxycodoni, dimethylis, acetas, ibuprofenum. "ADNr" is recombinant.
 _LATIN = tuple((re.compile(latin), common) for latin, common in (
     (r"\b(\w*hydric(um|us)|adnr)\b", ""), (r"(natri|kali|calci|magnesi)c(um|us)\b", r"\1um"), (r"ii\b", "ium"),
-    (r"(?<=...)i\b|(?<=yl)is\b", ""), (r"(?<=..)as\b", "ate"), (r"(?<=..[^i\W])um\b", ""),
+    (r"(?<=[a-z]{3})i\b|(?<=yl)is\b", ""), (r"(?<=..)as\b", "ate"), (r"(?<=..[^i\W])um\b", ""),
     ("hydrogeno", "hydrogen "), ("troph", "trop")))
 #: The Latin name of mesna and of insulin lispro ends in "-um".
 _LAST_VOWEL = re.compile(r"(?<=\w{3})[ao]\b", re.IGNORECASE)
