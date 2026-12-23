@@ -675,9 +675,9 @@ OPTIONAL_SOURCES = ("tripsit_drugs", "erowid_substances", "wiktionary_pronunciat
 _REASONS = {"absent": "not started", "cut": "stopped", "damaged": "damaged",
             "no_checkpoint": "no checkpoint", "old_checkpoint": "old checkpoint",
             "failed": "failed items", "lost": "lost rows"}
-_WARNINGS = {"no_checkpoint": "no checkpoint, so the file may hold only a part",
-             "old_checkpoint": "harvestkit 0.1.3a1 or older may have left rows out; "
-                               "harvest it again with --refresh"}
+_FAULT_TEXTS = {"no_checkpoint": "no checkpoint, so the file may hold only a part",
+               "old_checkpoint": "harvestkit 0.1.3a1 or older may have left rows out; "
+                                 "harvest it again with --refresh"}
 
 
 def _write(path: Path, text_lines):
@@ -720,7 +720,7 @@ def build(cache_dir: Path, output_dir: Path):
             incomplete[name] = fault
             if fault in ("failed", "lost"):
                 incomplete[name], losses[name] = "cut", fault
-            print(f"  [WARN] {name}: {_WARNINGS.get(fault, 'the harvest did not reach its end or lost rows, only a part is used')}",
+            print(f"  [WARN] {name}: {_FAULT_TEXTS.get(fault, 'the harvest did not reach its end or lost rows, only a part is used')}",
                   file=sys.stderr)
     damaged: dict[str, dict] = {}  # source → counts of its damaged lines
 
