@@ -138,6 +138,56 @@ def test_other_labels_of_the_substance_against_false(build, labels_end, other):
     assert (row["PAROXETINE"]["black_box_warning"], row[name]["black_box_warning"]) == expected
 
 
+#: Names, flags and synonyms of real ChEMBL records.
+DOXYCYCLINE = [chembl("DOXYCYCLINE", 1200699, black_box_warning=0), chembl("DOXYCYCLINE ANHYDROUS", 1433, black_box_warning=1),
+               chembl("DOXYCYCLINE HYDROCHLORIDE", 1256723, black_box_warning=0)]
+BACITRACIN = [chembl("BACITRACIN", 1200558, black_box_warning=1), chembl("BACITRACIN ZINC", 2096639, black_box_warning=0)]
+
+
+@pytest.mark.parametrize("rows, warned", [
+    (DOXYCYCLINE, "DOXYCYCLINE ANHYDROUS"), (BACITRACIN, "BACITRACIN"),
+    ([DOXYCYCLINE[0], chembl("DOXYCYCLINE HYCLATE", 3989740, black_box_warning=1)], "DOXYCYCLINE HYCLATE")])
+def test_a_warning_of_chembl_on_another_form_makes_the_flag_unknown(build, labels_end, rows, warned):
+    labels_end()
+    found = build(chembl_drugs=rows, openfda_labels=[label(r["pref_name"], **PLAIN) for r in rows
+                                                     if r["pref_name"] != warned])
+    assert found.pop(warned)["black_box_warning"] is True
+    assert found
+    for row in found.values():
+        assert row["black_box_warning"] is None
+        assert row["conflicts"]["black_box_warning"] == [{"source": "chembl_drugs", "value": True, "name": warned}]
+
+
+def test_simple_salts_are_no_forms_of_each_other(build, labels_end):
+    labels_end()
+    rows = build(chembl_drugs=[chembl("MAGNESIUM SULFATE", 1, black_box_warning=1), chembl("SODIUM CHLORIDE", 2)],
+                 openfda_labels=[label("SODIUM CHLORIDE", **PLAIN)])
+    assert (rows["SODIUM CHLORIDE"]["black_box_warning"], rows["SODIUM CHLORIDE"]["conflicts"]) == (False, {})
+
+
+@pytest.mark.parametrize("others", [["DOXYCYCLINE CALCIUM"], ["DOXYCYCLINE CALCIUM", "ASPIRIN"]])
+def test_a_warning_under_a_shared_synonym_makes_each_flag_unknown(build, labels_end, others):
+    """ChEMBL has Vibramycin as a synonym of doxycycline and of its calcium salt."""
+    labels_end()
+    names = ["DOXYCYCLINE", *others]
+    rows = build(chembl_drugs=[chembl(n, i, synonyms=[syn("Vibramycin")], **SAFE) for i, n in enumerate(names)],
+                 openfda_labels=[*(label(n, **PLAIN) for n in names), label("VIBRAMYCIN")])
+    for name in names:
+        assert rows[name]["black_box_warning"] is None
+        assert rows[name]["conflicts"]["black_box_warning"] == [
+            {"source": "openfda_labels", "value": True, "name": "VIBRAMYCIN", "labels": ["L1"]}]
+
+
+def test_a_checkpoint_without_a_cursor_is_not_complete(build, tmp_path):
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "openfda_labels_checkpoint.json").write_text('{"size": 0}')
+    harvests = {"chembl_drugs": REAL_CHEMBL, "openfda_labels": [{**x, **PLAIN} for x in REAL_LABELS]}
+    with pytest.raises(ValueError, match="openfda_labels"):
+        build(**harvests)
+    row = build("--allow-partial")["FLUOROURACIL"]
+    assert (row["black_box_warning"], row["incomplete_sources"]["openfda_labels"]) == (None, "cut")
+
+
 def test_a_label_of_another_salt_without_a_warning_is_no_evidence(build, labels_end):
     labels_end()
     row = build(chembl_drugs=[chembl("PAROXETINE HYDROCHLORIDE")],

@@ -40,7 +40,8 @@ def _is_complete(name: str, cache_dir: Path) -> bool:
     path = cache_dir / f"{name}_checkpoint.json"
     if not path.exists():
         return True
-    return json.loads(path.read_text(encoding="utf-8")).get("cursor") is None
+    checkpoint = json.loads(path.read_text(encoding="utf-8"))
+    return "cursor" in checkpoint and checkpoint["cursor"] is None
 
 
 def load_jsonl(name: str, cache_dir: Path):
@@ -151,14 +152,15 @@ def _index_alias(canonical: dict, shared: dict, entry: dict, alias: str, source:
     key = normalize(alias)
     if not key:
         return
-    owner = canonical.get(key) or shared.get(key)
+    holders = shared.get(key, [])
+    owner = canonical.get(key) or (holders[0] if holders else None)
     if owner is None:
         canonical[key] = entry
     elif owner is not entry:
         _conflict(entry, "synonyms", alias, source, shared_with=owner["inn"])
+        shared[key] = holders + [e for e in (owner, entry) if not any(e is h for h in holders)]
         if normalize(owner["inn"]) != key:
             _conflict(owner, "synonyms", alias, source, shared_with=entry["inn"])
-            shared[key] = owner
             canonical.pop(key, None)
 
 
@@ -184,7 +186,7 @@ _SALT_WORDS = frozenset("""
     acetate aluminum aluminium ammonium anhydrous arginine aspartate axetil benzathine besilate besylate bitartrate
     bromide calcium camsylate carbonate chloride citrate dihydrate dihydrochloride diphosphate disodium edisylate
     esylate ethanolate fumarate gluconate glucuronate hcl hemifumarate hemihydrate hemisulfate hydrate hydrobromide
-    hydrochloride hydroiodide iodide lactate lysine magnesium malate maleate meglumine mesilate mesylate
+    hydrochloride hyclate hydroiodide iodide lactate lysine magnesium malate maleate meglumine mesilate mesylate
     monohydrate monohydrochloride monosodium napsylate nitrate oxalate pamoate pentahydrate phosphate potassium
     saccharate salicylate sesquihydrate sodium stearate succinate sulfate sulphate tannate tartrate terephthalate
     tetrahydrate tosylate trihydrate trisodium tromethamine zinc
@@ -254,11 +256,13 @@ class _Warnings:
 
     A label is certain for the substance that it names and for that name without
     salt and form words. It is not certain for another salt, or for a substance
-    whose name is a part of the name on the label.
+    whose name is a part of the name on the label, or for the substances that
+    share the name as a synonym.
     """
 
-    def __init__(self, canonical: dict, uniis: dict):
+    def __init__(self, canonical: dict, shared: dict, uniis: dict):
         self.canonical = canonical
+        self.shared = shared  # alias of two or more substances -> their entries
         self.uniis = uniis  # UNII -> name
         self.bases: dict[str, list] = {}
         for key, entry in canonical.items():
@@ -319,6 +323,7 @@ class _Warnings:
         base = _base(name)
         certain = {id(self.canonical[k]) for k in (normalize(name), base) if k and k in self.canonical}
         doubtful = {id(e) for e in self.bases.get(base, []) if base}
+        doubtful |= {id(e) for k in (normalize(name), base) for e in self.shared.get(k, [])}
         words = _words(name)
         for start in range(len(words)):
             for end in range(start + 1, len(words) + 1):
@@ -331,8 +336,11 @@ class _Warnings:
         """Set the flag of each row, after the last label.
 
         Only a harvest that is known to be complete can say that no label has
-        a warning.
+        a warning. A warning of ChEMBL on one form of a substance puts the other
+        forms in doubt.
         """
+        warned = [(base, entry) for base, entries in self.bases.items() if base for entry in entries
+                  if entry["black_box_warning"] is True]
         for number in self.certain:
             _claim(self.entries[number], "black_box_warning", True, "openfda_labels")
         for number, labels in self.doubtful.items():
@@ -341,8 +349,14 @@ class _Warnings:
                 continue
             for name, ids in labels.items():
                 _conflict(entry, "black_box_warning", True, "openfda_labels", name=name, labels=ids)
+        of_a_form = set()
+        for base, giver in warned:
+            for entry in self.bases[base]:
+                if entry["black_box_warning"] is not True:
+                    of_a_form.add(id(entry))
+                    _conflict(entry, "black_box_warning", True, "chembl_drugs", name=giver["inn"])
         if complete:
-            for number in self.clear - self.certain - self.doubtful.keys() - self.combined:
+            for number in self.clear - self.certain - self.doubtful.keys() - self.combined - of_a_form:
                 _claim(self.entries[number], "black_box_warning", False, "openfda_labels")
 
 
@@ -388,7 +402,7 @@ def build(cache_dir: Path, output_dir: Path, allow_partial: bool = False):
         print(f"  [WARN] only a part of: {', '.join(cut)}", file=sys.stderr)
 
     canonical: dict[str, dict] = {}  # normalized_name → entry dict
-    shared: dict[str, dict] = {}  # alias of two or more substances → the first one
+    shared: dict[str, list] = {}  # alias of two or more substances → their entries
 
     # ------------------------------------------------------------------
     # Step 1: ChEMBL anchor
@@ -631,7 +645,7 @@ def build(cache_dir: Path, output_dir: Path, allow_partial: bool = False):
     print("  openfda_labels …")
     uniis = {row["unii"]: row.get("name") or row.get("preferred_name") or ""
              for source in ("drugbank_open", "who_inn") for row in load_jsonl(source, cache_dir) if row.get("unii")}
-    warnings = _Warnings(canonical, uniis)
+    warnings = _Warnings(canonical, shared, uniis)
     for row in load_jsonl("openfda_labels", cache_dir):
         warnings.add(row)
         substances = row.get("substance_name") or [row.get("generic_name") or ""]

@@ -37,7 +37,7 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 | `molecule_type` | string or null | ChEMBL molecule type. |
 | `first_approval` | integer or null | First approval year when known. |
 | `withdrawn` | true or null | True when ChEMBL marks the drug as withdrawn in at least one country. **Null means unknown, not "still on the market".** No source states that a drug is not withdrawn, so the value is never false. |
-| `black_box_warning` | boolean or null | Whether the drug has a boxed warning, from ChEMBL and the openFDA labels. **Null means unknown, not "no warning".** See [Boxed warnings](#boxed-warnings). |
+| `black_box_warning` | boolean or null | Whether the drug has a boxed warning, from ChEMBL and the openFDA labels. **False means that no label with a name has a warning. It does not prove that the drug has none**: 61% of the labels with a boxed warning have no name and are not used. **Null means unknown, not "no warning".** See [Boxed warnings](#boxed-warnings). |
 | `chembl_flags` | object or null | `withdrawn_flag` and `black_box_warning` as ChEMBL gives them. ChEMBL documents 0 as the default value of both, so 0 does not say that there is no warning. |
 | `usan_stem` | string or null | USAN stem when available. |
 | `molecular_formula` | string or null | Molecular formula from KEGG or ChEMBL. |
@@ -60,8 +60,8 @@ A combination product gives no brand name, identifier or warning to its single s
 #### Boxed warnings
 
 - `true`: ChEMBL reports a warning, or a label of the substance, or of one of its salts or forms, has one.
-- `false`: the harvest of the openFDA labels is complete, at least one label of the substance was found, none of its labels has a boxed warning (a label of a combination included), and ChEMBL reports none.
-- `null`: unknown. The labels are absent or cut, or no label of the substance was found, or a label with a warning can be of this substance but the join is not certain. In the last case the label stands in `conflicts`, with its `name` and its `labels` (openFDA `set_id`).
+- `false`: the harvest of the openFDA labels is complete, at least one label of the substance was found, none of its labels that have a name has a boxed warning (a label of a combination included), and ChEMBL reports none for the substance or another form of it.
+- `null`: unknown. The labels are absent or cut, or no label of the substance was found, or a label with a warning can be of this substance but the join is not certain, for example because two substances share the name, or ChEMBL reports a warning for another form of the substance. In the last two cases `conflicts` has the warning: the `name` on the label and its `labels` (openFDA `set_id`), or the `name` of the other form.
 
 Never show `null` as "no warning". Many labels cannot be joined: 20,566 of the 33,563 openFDA labels with a boxed warning (61%, openFDA data of 2026-12-21) have no substance name, generic name or UNII. They change no row, so `false` speaks only for the labels that have a name.
 
