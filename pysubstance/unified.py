@@ -46,7 +46,8 @@ def _fault(name: str, cache_dir: Path) -> Optional[str]:
     """Why the file of harvest ``name`` is not known to be whole, or None.
 
     The checkpoint must be of this dataset, be at its end, record no loss, and
-    record the size of the file, no more bytes than the file has. A file of
+    record the size of the file, no more bytes than the file has, and every row
+    as ``added``. A file of
     :data:`OPTIONAL_SOURCES` may have no checkpoint.
     """
     path = cache_dir / f"{name}_checkpoint.json"
@@ -62,7 +63,8 @@ def _fault(name: str, cache_dir: Path) -> Optional[str]:
             return "failed"
         if checkpoint.keys() & {"lost", "cut"}:
             return "lost"
-        if "size" not in checkpoint:  # harvestkit up to 0.1.3a1
+        # harvestkit up to 0.1.3a1 recorded no size and no count of added rows.
+        if "size" not in checkpoint or checkpoint.get("added", 0) < checkpoint.get("total", 0):
             return "old_checkpoint"
         return None if (cache_dir / f"{name}.jsonl").stat().st_size >= checkpoint["size"] else "cut"
     except (ValueError, AttributeError, TypeError):  # not the JSON of a checkpoint
@@ -673,6 +675,9 @@ OPTIONAL_SOURCES = ("tripsit_drugs", "erowid_substances", "wiktionary_pronunciat
 _REASONS = {"absent": "not started", "cut": "stopped", "damaged": "damaged",
             "no_checkpoint": "no checkpoint", "old_checkpoint": "old checkpoint",
             "failed": "failed items", "lost": "lost rows"}
+_WARNINGS = {"no_checkpoint": "no checkpoint, so the file may hold only a part",
+             "old_checkpoint": "harvestkit 0.1.3a1 or older may have left rows out; "
+                               "harvest it again with --refresh"}
 
 
 def _write(path: Path, text_lines):
@@ -715,9 +720,8 @@ def build(cache_dir: Path, output_dir: Path):
             incomplete[name] = fault
             if fault in ("failed", "lost"):
                 incomplete[name], losses[name] = "cut", fault
-            print(f"  [WARN] {name}: " + ("no checkpoint, so the file may hold only a part"
-                                        if fault == "no_checkpoint" else
-                                        "the harvest did not reach its end or lost rows, only a part is used"), file=sys.stderr)
+            print(f"  [WARN] {name}: {_WARNINGS.get(fault, 'the harvest did not reach its end or lost rows, only a part is used')}",
+                  file=sys.stderr)
     damaged: dict[str, dict] = {}  # source → counts of its damaged lines
 
     canonical: dict[str, dict] = {}  # normalized_name → entry dict
