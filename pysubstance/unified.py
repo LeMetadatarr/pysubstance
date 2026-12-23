@@ -459,10 +459,12 @@ class _Warnings:
         self.entries = {id(e): e for e in canonical.values()}
         self.listed: dict[int, dict] = {}  # id of an entry -> name in a list of ingredients -> labels
         self.phrases: dict[str, dict] = {}  # first word -> words of a name -> id of its rows
-        for names in ({k: [e] for k, e in canonical.items()}, shared, self.bases):
+        # Another salt of a listed substance is in doubt too. "Ferric" of ferric citrate is no substance.
+        others = {name: self.bases[name] for name in self.bases.keys() & (canonical.keys() | shared.keys())}
+        for names in ({k: [e] for k, e in canonical.items()}, shared, others):
             for name, entries in names.items():
                 words = tuple(_words(name))
-                if _base(name):  # not a salt alone: it is also a part of other names
+                if _base(name) or len(set(words) - _FORM_WORDS) > 1:  # "sodium" is a part of other names
                     self.phrases.setdefault(words[0], {}).setdefault(words, set()).update(map(id, entries))
         self.joined: dict[str, tuple] = {}  # name -> its rows, because many labels have one name
         self.nameless = 0

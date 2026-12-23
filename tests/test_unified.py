@@ -240,9 +240,10 @@ THYROID = ("NP Thyroid 120 LEVOTHYROXINE, LIOTHYRONINE CALCIUM STEARATE DEXTROSE
 @pytest.mark.parametrize("inn, listed, name", [
     ("CLOPIDOGREL", CLOPIDOGREL, "clopidogrel"),
     ("CLOPIDOGREL BISULFATE", CLOPIDOGREL, "clopidogrel bisulfate"),
-    ("CLOPIDOGREL HYDROCHLORIDE", CLOPIDOGREL, "clopidogrel"),  # another salt
     ("LIOTHYRONINE", THYROID, "liothyronine"),
-    ("CELLULOSE, MICROCRYSTALLINE", CLOPIDOGREL, "cellulose microcrystalline"),  # it can be an inactive ingredient
+    # It can be an inactive ingredient.
+    ("CELLULOSE, MICROCRYSTALLINE", CLOPIDOGREL, "cellulose microcrystalline"),
+    ("CALCIUM STEARATE", THYROID, "calcium stearate"),
 ])
 def test_warning_of_a_label_without_a_name_field_makes_the_flag_unknown(build, labels_end, inn, listed, name):
     labels_end()
@@ -258,12 +259,21 @@ def test_warning_of_a_label_without_a_name_field_makes_the_flag_unknown(build, l
 @pytest.mark.parametrize("inn, more", [
     ("CLOPIDOGREL", {**PLAIN, "spl_product_data_elements": CLOPIDOGREL}),  # no warning
     ("CALCIUM", {"spl_product_data_elements": THYROID}),  # a part of the name of a salt
+    ("FERRIC CITRATE", {"spl_product_data_elements": CLOPIDOGREL}),  # the text has ferric oxide
     ("CLOPIDOGREL", {}),  # a harvest without the field
 ])
 def test_label_without_a_name_field_that_does_not_warn_of_the_substance(build, labels_end, inn, more):
     labels_end()
     row = build(chembl_drugs=[chembl(inn, **SAFE)], openfda_labels=[label(inn, **PLAIN), label(number="L2", **more)])[inn]
     assert (row["black_box_warning"], row["conflicts"]) == (False, {})
+
+
+def test_warning_of_a_label_without_a_name_field_is_in_doubt_for_the_other_salts(build, labels_end):
+    labels_end()
+    names = ["CLOPIDOGREL", "CLOPIDOGREL HYDROCHLORIDE"]
+    rows = build(chembl_drugs=[chembl(n, i, **SAFE) for i, n in enumerate(names)], openfda_labels=[
+        *(label(n, **PLAIN) for n in names), label(number="L2", spl_product_data_elements=CLOPIDOGREL)])
+    assert [rows[n]["black_box_warning"] for n in names] == [None, None]
 
 
 def test_warning_of_a_label_with_a_name_stays_true(build, labels_end):
