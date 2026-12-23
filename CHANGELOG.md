@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.10a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.10a1) (2026-12-23)
+
+[Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.9a1...0.1.10a1)
+
+**Merged pull requests:**
+
+- fix: keep the saved bulk file when two harvests overlap or it cannot be replaced [\#22](https://github.com/LeMetadatarr/pysubstance/pull/22) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.9a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.9a1) (2026-12-23)
 
 [Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.8a1...0.1.9a1)
