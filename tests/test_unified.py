@@ -263,3 +263,10 @@ def test_input_is_the_output_folder_by_default(tmp_path):
     (tmp_path / "chembl_drugs.jsonl").write_text(json.dumps(chembl("AAA")) + "\n")
     unified.main(["--output", str(tmp_path)])
     assert json.loads((tmp_path / "unified_drugs.jsonl").read_text())["inn"] == "AAA"
+
+
+@pytest.mark.xfail(strict=True, reason="issue 12: heilmittelcode is a category, and the harvest has no ATC code")
+def test_swiss_product_joins_by_its_atc_code(build):
+    row = build(chembl_drugs=[chembl("AAA", atc_classifications=["N02BE01"])], swissmedic_drugs=[
+        {"zulassungsnummer": "7", "bezeichnung": "B", "heilmittelcode": "Synthetikum", "atc_code": "N02BE01"}])["AAA"]
+    assert row["country_ids"] == {"CH": ["7"]}

@@ -551,7 +551,7 @@ def build(cache_dir: Path, output_dir: Path, allow_partial: bool = False):
         _add_product(canonical, row.get("atc_adi") or "", "titck_drugs", "TR", separators=r";|\+|,|\band\b",
                      brand=(row.get("ilac_adi") or "").strip(), id_val=str(row.get("barkod") or ""))
 
-    # --- Switzerland: Swissmedic (heilmittelcode = ATC, match by ATC) ---
+    # --- Switzerland: Swissmedic (match by ATC) ---
     print("  swissmedic_drugs …")
     # Build ATC → entry index for swissmedic
     atc_to_entries: dict[str, list] = {}
@@ -573,7 +573,8 @@ def build(cache_dir: Path, output_dir: Path, allow_partial: bool = False):
         brand = (row.get("productnaam") or "").strip()
         reg = str(row.get("registratienummer") or "")
         if len(substances) > 1 or any(normalize(n) in canonical for n in substances):
-            _add_product(canonical, "#".join(substances), "cbg_drugs", "NL", separators="#", brand=brand, id_val=reg)
+            _add_product(canonical, "#".join(substances), "cbg_drugs", "NL", separators="#",
+                         brand=brand, id_val=reg)
         else:
             for e in atc_to_entries.get((row.get("atc") or "").strip(), []):
                 _add_brand(e, brand)
