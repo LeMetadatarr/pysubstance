@@ -526,10 +526,11 @@ def test_ansm_harvest_without_link_numbers(build, substances):
     assert (row["brand_names"], row["country_ids"]) == (["OXYCONTIN"], {"FR": ["7"]})
 
 
-def test_dutch_combination_joins_the_row_of_its_atc_code_only(build):
+@pytest.mark.parametrize("atc", ["N02AA55", "N02AA55 - Oxycodone and naloxone"])
+def test_dutch_combination_joins_the_row_of_its_atc_code_only(build, atc):
     rows = build(chembl_drugs=[chembl("OXYCODONE", atc_classifications=["N02AA55"])],
                  who_atc=[{"atc_code": "N02AA55", "name": "oxycodone and naloxone"}],
-                 cbg_drugs=[{**PRODUCTS["cbg_drugs"], "atc": "N02AA55"}])
+                 cbg_drugs=[{**PRODUCTS["cbg_drugs"], "atc": atc}])
     assert (rows["OXYCODONE"]["brand_names"], rows["oxycodone and naloxone"]["brand_names"]) == ([], ["B"])
 
 
@@ -560,9 +561,38 @@ def test_swiss_product_joins_by_its_atc_code(build):
     assert row["country_ids"] == {"CH": ["7"]}
 
 
-@pytest.mark.xfail(strict=True, reason="issue 13: the Dutch field is a code and a name")
-def test_dutch_product_joins_by_its_atc_code(build):
-    row = build(chembl_drugs=[chembl("PEMETREXED", atc_classifications=["L01BA04"])], cbg_drugs=[
-        {"registratienummer": "7", "productnaam": "B", "atc": "L01BA04 - Pemetrexed",
-         "werkzamestoffen": "PEMETREXED DINATRIUM 2,5-WATER"}])["PEMETREXED"]
-    assert row["country_ids"] == {"NL": ["7"]}
+#: Substance names, ATC fields and ChEMBL codes of real records.
+@pytest.mark.parametrize("substance, atc, molecules, joined", [
+    ("PEMETREXED DINATRIUM 2,5-WATER", "L01BA04 - Pemetrexed", {"PEMETREXED": ["L01BA04"]}, "PEMETREXED"),
+    ("METHOTREXAAT DINATRIUM", "L01BA01 - Methotrexate#L04AX03 - Methotrexate",
+     {"METHOTREXATE": ["L01BA01", "L04AX03"]}, "METHOTREXATE"),
+    ("FLUDARABINEFOSFAAT", "L01BB05 - Fludarabine", {"FLUDARABINE PHOSPHATE": ["L01BB05"]}, "FLUDARABINE PHOSPHATE"),
+    # Two substances share the code: only the one that the registry names gets the product.
+    ("ACETYLSALICYLZUUR X", "B01AC06 - Acetylsalicylic Acid",
+     {"ACETYLSALICYLIC ACID": ["B01AC06"], "ASPIRIN DL-LYSINE": ["B01AC06"]}, "ACETYLSALICYLIC ACID"),
+    ("X", "B01AC06", {"ASPIRIN": ["B01AC06"], "ASPIRIN DL-LYSINE": ["B01AC06"]}, None),
+    ("PARACETAMOLUM", "N02BE01", {"PARACETAMOL": ["N02BE01"]}, "PARACETAMOL"),
+    # The code is of a group, and ChEMBL has it at one member.
+    ("EPOËTINE ALFA", "B03XA01 - Erythropoietin", {"EPOETIN BETA": ["B03XA01"]}, None),
+    # The registry names two substances, or one that does not have the code.
+    ("PREDNISOLON", "H02AB06 - Prednisolone#S01BA03 - Cortisone",
+     {"PREDNISOLONE": ["H02AB06"], "CORTISONE": ["S01BA03"]}, None),
+    ("TEPOTINIBHYDROCHLORIDE 1-WATER", "L01EP02 - Tepotinib", {"TEPOTINIB": ["L01EX21"]}, None),
+    # The substance has a row, so the code does not count.
+    ("AMISULPRIDE", "N05AL01 - Sulpiride", {"AMISULPRIDE": ["N05AL05"], "SULPIRIDE": ["N05AL01"]}, "AMISULPRIDE"),
+    ("X", "", {"AAA": []}, None),
+])
+def test_dutch_product_joins_by_its_atc_code(build, substance, atc, molecules, joined):
+    rows = build(chembl_drugs=[chembl(n, i, atc_classifications=c) for i, (n, c) in enumerate(molecules.items())],
+                 cbg_drugs=[{"registratienummer": "7", "productnaam": "B", "atc": atc, "werkzamestoffen": substance}])
+    assert {n: r["country_ids"] for n, r in rows.items()} == {n: {"NL": ["7"]} if n == joined else {} for n in rows}
+
+
+def test_dutch_product_of_one_substance_joins_no_combination(build):
+    atc = "S02CA04 - Triamcinolone And Antiinfectives#D07AB09 - Triamcinolone"
+    rows = build(chembl_drugs=[chembl("TRIAMCINOLONE", atc_classifications=["D07AB09"])],
+                 who_atc=[{"atc_code": "S02CA04", "name": "triamcinolone and antiinfectives"}],
+                 cbg_drugs=[{"registratienummer": "7", "productnaam": "B", "atc": atc,
+                             "werkzamestoffen": "TRIAMCINOLONACETONIDE"}])
+    assert (rows["TRIAMCINOLONE"]["country_ids"], rows["triamcinolone and antiinfectives"]["country_ids"]) == (
+        {"NL": ["7"]}, {})
