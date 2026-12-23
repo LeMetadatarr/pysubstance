@@ -3,7 +3,7 @@ engine.
 
 Downloads the Community Medicines sheet from the PHARMAC CPSReporting xlsx,
 yielding subsidised generic/brand medicine names. Single bulk XLSX download,
-cached to ``{output_dir}/_pharmac_drugs.xlsx`` (exactly like the original),
+saved as ``{output_dir}/_pharmac_drugs.xlsx``,
 then parsed and returned in one shot with ``next_cursor=None``.
 
 The original deduplicated on the composite key ``(chemical, presentation,
@@ -25,11 +25,11 @@ Run it::
 """
 from __future__ import annotations
 
-from typing import List
+from typing import BinaryIO, List
 
 from harvestkit.engine import Page, Source, register, run_cli
 
-from pysubstance.harvest._checks import cached_zip, need_rows, read_table
+from pysubstance.harvest._checks import need_rows, read_table, read_zip
 
 XLSX_URL = "https://schedule.pharmac.govt.nz/latest/CPSReporting.xlsx"
 SHEET_NAME = "Community Medicines"
@@ -58,6 +58,17 @@ def _parse_workbook(ws) -> List[dict]:
     return rows_out
 
 
+def _read_file(file: BinaryIO) -> List[dict]:
+    import openpyxl
+
+    wb = openpyxl.load_workbook(file, read_only=True, data_only=True)
+    if SHEET_NAME not in wb.sheetnames:
+        raise ValueError(f"Sheet '{SHEET_NAME}' not found; available: {wb.sheetnames}")
+    rows = _parse_workbook(wb[SHEET_NAME])
+    need_rows("pharmac_drugs", rows)
+    return rows
+
+
 @register
 class PharmacDrugsSource(Source):
     name = "pharmac_drugs"
@@ -71,7 +82,6 @@ class PharmacDrugsSource(Source):
         if cursor is None:
             return [], None
 
-        import openpyxl
         import requests
 
         output_dir = self._output_dir
@@ -86,18 +96,7 @@ class PharmacDrugsSource(Source):
             r.raise_for_status()
             return r.content
 
-        cache_xlsx = cached_zip(self.name, output_dir / "_pharmac_drugs.xlsx", download)
-        wb = openpyxl.load_workbook(cache_xlsx, read_only=True, data_only=True)
-        if SHEET_NAME not in wb.sheetnames:
-            available = wb.sheetnames
-            wb.close()
-            raise ValueError(f"Sheet '{SHEET_NAME}' not found; available: {available}")
-        ws = wb[SHEET_NAME]
-        rows = _parse_workbook(ws)
-        wb.close()
-
-        need_rows(self.name, rows)
-        return rows, None
+        return read_zip(self.name, output_dir / "_pharmac_drugs.xlsx", download, _read_file), None
 
 
 if __name__ == "__main__":

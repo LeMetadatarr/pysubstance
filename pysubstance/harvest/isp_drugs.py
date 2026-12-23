@@ -27,7 +27,7 @@ import requests
 
 from harvestkit.engine import Page, Source, register, run_cli
 
-from pysubstance.harvest._checks import need_rows, read_table
+from pysubstance.harvest._checks import need_rows, need_whole, read_table
 
 CSV_URL = (
     "https://datos.gob.cl/uploads/recursos/"
@@ -66,6 +66,7 @@ class IspDrugsSource(Source):
         r.raise_for_status()
 
         raw = r.content
+        need_whole(self.name, r)
         try:
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError:

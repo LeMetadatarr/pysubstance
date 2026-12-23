@@ -6,14 +6,18 @@ starts at the same place.
 """
 from __future__ import annotations
 
+import filecmp
 import json
 import logging
 import os
 import re
 import zipfile
 import zlib
+from datetime import date
 from pathlib import Path
-from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Mapping, Sequence, Union
+from typing import Any, BinaryIO, Callable, Collection, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Union
+
+import requests
 
 from harvestkit.engine import deep_get
 
@@ -22,6 +26,7 @@ LOG = logging.getLogger(__name__)
 #: Field -> the column it is read from. A tuple names the spellings that the
 #: source has used for the same column.
 Columns = Mapping[str, Union[str, Sequence[str]]]
+Rows = List[Dict[str, Any]]
 
 
 def _plain(name: Any) -> str:
@@ -157,25 +162,73 @@ def _is_whole_zip(path: Path) -> bool:
         return False
 
 
-def cached_zip(source: str, path: Path, download: Callable[[], bytes]) -> Path:
-    """Return ``path``, downloaded when it is absent or damaged.
+def read_zip(source: str, path: Path, download: Callable[[], bytes], read: Callable[[BinaryIO], Rows],
+             copy: Optional[Callable[[], bytes]] = None,
+             is_older: Optional[Callable[[Rows, Rows], bool]] = None) -> Rows:
+    """Download a ZIP or workbook to ``path`` and return the rows that ``read`` gives.
 
-    The file gets its name only when it is whole, so a killed run leaves no
-    damaged file under that name.
+    When the site gives no file that can be read, the saved one stands in, with
+    a warning. ``copy`` gets the file from another place, and is asked only when
+    no file is saved. A new file whose rows are older than the saved ones, by
+    ``is_older``, is not used. The file that a new one replaces stays as ``<name>.old``.
+
+    With ``PYSUBSTANCE_USE_SAVED=1`` a whole saved file is read without a request.
     """
-    if path.exists():
-        if _is_whole_zip(path):
-            return path
-        LOG.warning("[%s] %s is damaged and is fetched again", source, path)
+    if path.parent.name == f"{source}.refresh":  # harvestkit --refresh collects in this folder of the dataset
+        path = path.parent.parent / path.name
+    old = path.with_name(path.name + ".old")
     part = path.with_name(path.name + ".part")
-    try:
-        part.write_bytes(need_zip(source, download()))
+    saved = next((p for p in (path, old) if p.exists() and _is_whole_zip(p)), None)
+
+    def rows_of(file: Path) -> Rows:
+        with open(file, "rb") as fh:
+            return read(fh)
+
+    def rows_of_saved(why: Any) -> Rows:
+        LOG.warning("[%s] no new file (%s). The data is that of %s, saved on %s", source, why, saved,
+                    date.fromtimestamp(saved.stat().st_mtime))
+        return rows_of(saved)
+
+    def save(data: bytes) -> Rows:
+        part.write_bytes(need_zip(source, data))
         if not _is_whole_zip(part):
             raise ValueError(f"[{source}] the download is cut or damaged")
+        rows = rows_of(part)
+        if saved and is_older:
+            try:
+                saved_rows = rows_of(saved)
+            except Exception:  # nothing to keep
+                saved_rows = None
+            if saved_rows and is_older(rows, saved_rows):
+                raise ValueError(f"[{source}] the file of the site is older than the saved one")
+        if saved == path and not filecmp.cmp(part, path, shallow=False):
+            os.replace(path, old)
         os.replace(part, path)
+        return rows
+
+    if saved and os.environ.get("PYSUBSTANCE_USE_SAVED") == "1":
+        return rows_of_saved("PYSUBSTANCE_USE_SAVED is set")
+    try:
+        try:
+            data = download()
+        except (requests.RequestException, ValueError):
+            if saved or copy is None:
+                raise
+            data = copy()
+        return save(data)
+    except Exception as exc:  # each fault of the new file, also a missing table or a broken workbook
+        if not saved:
+            raise
+        return rows_of_saved(exc)
     finally:
         part.unlink(missing_ok=True)
-    return path
+
+
+def need_whole(source: str, response: requests.Response) -> None:
+    """Raise when fewer bytes came than the site said. urllib3 before 2 does not compare them."""
+    if response.raw.length_remaining:
+        raise ValueError(f"[{source}] the answer is cut: {response.raw.length_remaining} bytes "
+                         "of the Content-Length did not come")
 
 
 def need_count(source: str, data: Any, path: str) -> int:

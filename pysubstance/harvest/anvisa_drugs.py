@@ -30,7 +30,7 @@ import requests
 
 from harvestkit.engine import Page, Source, register, run_cli
 
-from pysubstance.harvest._checks import need_rows, read_table
+from pysubstance.harvest._checks import need_rows, need_whole, read_table
 
 CSV_URL = "https://dados.anvisa.gov.br/dados/DADOS_ABERTOS_MEDICAMENTOS.csv"
 
@@ -75,6 +75,7 @@ class AnvisaDrugsSource(Source):
         raw = b""
         for chunk in r.iter_content(65536):
             raw += chunk
+        need_whole(self.name, r)
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:

@@ -2,7 +2,7 @@
 
 136k+ registered drug products with brand name, generic name, active
 ingredients, strength, dosage form, route, and packaging descriptions.
-Downloads the bulk ZIP (no rate limits), cached to
+Downloads the bulk ZIP (no rate limits) to
 ``{output_dir}/_fda_ndc.zip``, and parses the tab-delimited ``product.txt``
 inside it. Single bulk download + parse, so it is modelled as one page:
 :meth:`fetch` downloads and parses the whole file and returns
@@ -24,11 +24,11 @@ Run it::
 from __future__ import annotations
 
 import zipfile
-from typing import List
+from typing import BinaryIO, List
 
 from harvestkit.engine import Page, Source, register, run_cli
 
-from pysubstance.harvest._checks import cached_zip, need_rows, read_table
+from pysubstance.harvest._checks import need_rows, read_table, read_zip
 
 ZIP_URL = "https://www.accessdata.fda.gov/cder/ndctext.zip"
 PRODUCT_FILE = "product.txt"
@@ -62,6 +62,15 @@ def _parse_products(text: str) -> List[dict]:
             for row in read_table("fda_ndc", header, lines, COLUMNS)]
 
 
+def _read_extract(file: BinaryIO) -> List[dict]:
+    with zipfile.ZipFile(file) as z:
+        if PRODUCT_FILE not in z.namelist():
+            raise ValueError(f"[fda_ndc] the extract has no {PRODUCT_FILE}")
+        rows = _parse_products(z.read(PRODUCT_FILE).decode("utf-8", errors="replace"))
+    need_rows("fda_ndc", rows)
+    return rows
+
+
 @register
 class FdaNdcSource(Source):
     name = "fda_ndc"
@@ -87,14 +96,7 @@ class FdaNdcSource(Source):
             r.raise_for_status()
             return r.content
 
-        with zipfile.ZipFile(cached_zip(self.name, output_dir / "_fda_ndc.zip", download)) as z:
-            with z.open(PRODUCT_FILE) as f:
-                text = f.read().decode("utf-8", errors="replace")
-
-        rows = _parse_products(text)
-        need_rows(self.name, rows)
-
-        return rows, None
+        return read_zip(self.name, output_dir / "_fda_ndc.zip", download, _read_extract), None
 
 
 if __name__ == "__main__":
