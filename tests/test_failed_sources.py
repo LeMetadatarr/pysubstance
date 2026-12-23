@@ -289,8 +289,8 @@ SOURCES = {
     "openfda_labels": ([
         Table(["set_id", "id", "effective_time", "openfda", "indications_and_usage", "warnings", "boxed_warning",
                "dosage_and_administration", "drug_interactions", "adverse_reactions", "description",
-               "active_ingredient", "inactive_ingredient"],
-              ["s1", "i1", "20200101", 0, *[[f"text {n}"] for n in range(9)]]),
+               "active_ingredient", "inactive_ingredient", "spl_product_data_elements"],
+              ["s1", "i1", "20200101", 0, *[[f"text {n}"] for n in range(10)]]),
         Table(["brand_name", "generic_name", "manufacturer_name", "product_type", "route", "substance_name", "unii",
                "application_number", "rxcui", "package_ndc", "spl_id"],
               *[[[f"value {n}"] for n in range(11)]])],

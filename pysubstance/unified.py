@@ -495,7 +495,11 @@ class _Warnings:
     salt and form words. It is not certain for another salt, or for a substance
     whose name is a part of the name on the label, or for the substances that
     share the name as a synonym.
+
+    Most labels with a warning have no name field, only a text with the active
+    and the inactive ingredients. It is not certain for each substance in it.
     """
+    MAX_LABELS = 10  # some 15,000 labels list magnesium stearate
 
     def __init__(self, canonical: dict, shared: dict, uniis: dict):
         self.canonical = canonical
@@ -508,7 +512,19 @@ class _Warnings:
         self.doubtful: dict[int, dict] = {}  # id of an entry -> name on the label -> labels
         self.clear: set[int] = set()  # id of an entry with a certain label without a warning
         self.combined: set[int] = set()  # id of an entry in a combination with a warning
+        self.salts: dict[str, set] = {}  # "sodium", also a part of other names -> id of its rows
         self.entries = {id(e): e for e in canonical.values()}
+        self.listed: dict[int, dict] = {}  # id of an entry -> name in a list of ingredients -> labels
+        self.phrases: dict[str, dict] = {}  # first word -> words of a name -> id of its rows
+        # Another salt of a listed substance is in doubt too. "Ferric" of ferric citrate is no substance.
+        others = {name: self.bases[name] for name in self.bases.keys() & (canonical.keys() | shared.keys())}
+        for names in ({k: [e] for k, e in canonical.items()}, shared, others):
+            for name, entries in names.items():
+                words = tuple(_words(name))
+                if _base(name) or len(set(words) - _FORM_WORDS) > 1:
+                    self.phrases.setdefault(words[0], {}).setdefault(words, set()).update(map(id, entries))
+                elif words and words[0] in _SALT_WORDS:
+                    self.salts.setdefault(words[0], set()).update(map(id, entries))
         self.joined: dict[str, tuple] = {}  # name -> its rows, because many labels have one name
         self.nameless = 0
         self.unknown = 0
@@ -524,7 +540,8 @@ class _Warnings:
         generic = _parts(label.get("generic_name") or "", _NAME_SEPARATORS)
         names = _parts(";".join(listed), ";") or generic
         if not names:
-            self.nameless += boxed
+            if boxed:
+                self._add_ingredients(label.get("spl_product_data_elements") or "", label.get("set_id"))
             return
         if len(names) > 1:
             if not boxed:
@@ -556,6 +573,24 @@ class _Warnings:
             self.doubtful.setdefault(number, {}).setdefault(names[0], []).append(label.get("set_id"))
         self.unknown += not (certain or doubtful)
 
+    def _add_ingredients(self, text: str, number):
+        """Take the ingredients of a label with a warning and without a name field."""
+        words = _words(text)
+        found = {}
+        for start, word in enumerate(words):
+            for phrase, entries in self.phrases.get(word, {}).items():
+                if tuple(words[start:start + len(phrase)]) == phrase:
+                    for entry in entries:
+                        found.setdefault(entry, " ".join(phrase))
+        for word in self.salts.keys() & set(words):  # not false, but no conflict: it can be another substance
+            self.combined |= self.salts[word]
+        for entry, name in found.items():
+            labels = self.listed.setdefault(entry, {}).setdefault(name, [])
+            if len(labels) < self.MAX_LABELS:
+                labels.append(number)
+        self.nameless += not words
+        self.unknown += bool(words) and not found
+
     def _join(self, name: str):
         """The rows that ``name`` surely is, and those that it can be."""
         if name in self.joined:
@@ -584,12 +619,13 @@ class _Warnings:
                   if entry["black_box_warning"] is True]
         for number in self.certain:
             _claim(self.entries[number], "black_box_warning", True, "openfda_labels")
-        for number, labels in self.doubtful.items():
-            entry = self.entries[number]
-            if entry["black_box_warning"] is True:
-                continue
-            for name, ids in labels.items():
-                _conflict(entry, "black_box_warning", True, "openfda_labels", name=name, labels=ids)
+        for doubts in (self.doubtful, self.listed):
+            for number, labels in doubts.items():
+                entry = self.entries[number]
+                if entry["black_box_warning"] is True:
+                    continue
+                for name, ids in labels.items():
+                    _conflict(entry, "black_box_warning", True, "openfda_labels", name=name, labels=ids)
         of_a_form = set()
         for base, giver in warned:
             for entry in self.bases[base]:
@@ -597,7 +633,8 @@ class _Warnings:
                     of_a_form.add(id(entry))
                     _conflict(entry, "black_box_warning", True, "chembl_drugs", name=giver["inn"])
         if complete:
-            for number in self.clear - self.certain - self.doubtful.keys() - self.combined - of_a_form:
+            for number in (self.clear - self.certain - self.doubtful.keys() - self.listed.keys() - self.combined
+                           - of_a_form):
                 _claim(self.entries[number], "black_box_warning", False, "openfda_labels")
 
 

@@ -36,7 +36,7 @@ def _error_code(response) -> str:
 _SECTIONS = {f: f for f in (
     "indications_and_usage", "warnings", "boxed_warning", "dosage_and_administration",
     "drug_interactions", "adverse_reactions", "description", "active_ingredient",
-    "inactive_ingredient")}
+    "inactive_ingredient", "spl_product_data_elements")}
 #: The first value is kept.
 _FIRST = {f: f for f in ("brand_name", "generic_name", "manufacturer_name", "product_type")}
 _LISTS = {"route": "route", "substance_name": "substance_name", "unii": "unii",
