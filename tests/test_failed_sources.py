@@ -847,3 +847,94 @@ def test_anmat_statistics_file_gives_no_rows(make):
     src, _ = make("anmat_drugs", [("package_search", stats), SOURCES["anmat_drugs"][1][1],
                                   ("b.csv", '"provincia_id","consultas"\n"02",559785\n')])
     assert len(src.fetch(0)[0]) == 1
+
+
+def one_file_zip(text):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.txt", text)
+    return buf.getvalue()
+
+
+def read_text(fh):
+    with zipfile.ZipFile(fh) as zf:
+        return [{"text": zf.read("a.txt").decode()}]
+
+
+USER, FIRST, SECOND = map(one_file_zip, ("user", "first", "second"))
+
+
+def test_two_harvests_at_a_time_keep_the_file_of_the_user(tmp_path):
+    path = tmp_path / "x.zip"
+    path.write_bytes(USER)
+
+    def read_while_another_harvest_runs(fh):
+        assert _checks.read_zip("x", path, lambda: FIRST, read_text) == [{"text": "first"}]
+        return read_text(fh)
+
+    assert _checks.read_zip("x", path, lambda: SECOND, read_while_another_harvest_runs) == [{"text": "second"}]
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {"x.zip": SECOND, "x.zip.old": USER}
+
+
+def test_a_harvest_that_ends_while_the_saved_file_is_checked_keeps_the_file_of_the_user(tmp_path, monkeypatch):
+    path = tmp_path / "x.zip"
+    path.write_bytes(USER)
+    is_whole = _checks._is_whole_zip
+
+    def check(file):
+        whole = is_whole(file)
+        monkeypatch.setattr(_checks, "_is_whole_zip", is_whole)
+        assert _checks.read_zip("x", path, lambda: FIRST, read_text) == [{"text": "first"}]
+        return whole
+
+    monkeypatch.setattr(_checks, "_is_whole_zip", check)
+    assert _checks.read_zip("x", path, lambda: SECOND, read_text) == [{"text": "second"}]
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {"x.zip": SECOND, "x.zip.old": USER}
+
+
+def test_the_replaced_file_keeps_its_date(tmp_path):
+    path = tmp_path / "x.zip"
+    path.write_bytes(USER)
+    os.utime(path, (0, 1_700_000_000))
+    _checks.read_zip("x", path, lambda: FIRST, read_text)
+    assert (tmp_path / "x.zip.old").stat().st_mtime == 1_700_000_000
+
+
+def test_the_saved_file_stays_when_the_new_one_cannot_take_its_place(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "x.zip"
+    path.write_bytes(USER)
+    replace = os.replace
+
+    def refuse(src, dst):
+        if Path(dst) == path and Path(src).name != "x.zip.old":
+            raise PermissionError(13, "the file is open in a workbook program")
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", refuse)
+    assert _checks.read_zip("x", path, lambda: FIRST, read_text) == [{"text": "user"}]
+    assert "the file is open in a workbook program" in caplog.text
+    assert path.read_bytes() == USER
+    assert {p.name for p in tmp_path.iterdir()} <= {"x.zip", "x.zip.old"}
+
+
+@pytest.mark.parametrize("name, mtime, kept", [("x.zip.part", 0, False), ("x.zip.part", None, True),
+                                               (f"x.zip.{'d' * 32}.spare", 0, False),
+                                               (f"x.zip.{'d' * 32}.spare", None, True),
+                                               ("x.zip.old.part", 0, True)])
+def test_the_files_of_a_killed_harvest_are_removed_after_an_hour(tmp_path, name, mtime, kept):
+    (tmp_path / name).write_bytes(b"cut")
+    if mtime is not None:
+        os.utime(tmp_path / name, (mtime, mtime))
+    _checks.read_zip("x", tmp_path / "x.zip", lambda: FIRST, read_text)
+    assert (tmp_path / name).exists() == kept
+
+
+def test_only_the_stale_part_files_of_the_same_name_are_removed(tmp_path):
+    names = {f"x.zip.{'a' * 32}.part": (0, False), f"x.zip.{'b' * 32}.part": (None, True),
+             f"y-x.zip.{'c' * 32}.part": (0, True), "x.zip.mine.part": (0, True)}
+    for name, (mtime, _) in names.items():
+        (tmp_path / name).write_bytes(b"cut")
+        if mtime is not None:
+            os.utime(tmp_path / name, (mtime, mtime))
+    _checks.read_zip("x", tmp_path / "x.zip", lambda: FIRST, read_text)
+    assert {p.name for p in tmp_path.iterdir()} == {"x.zip"} | {n for n, (_, kept) in names.items() if kept}

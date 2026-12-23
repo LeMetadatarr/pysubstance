@@ -11,6 +11,9 @@ import json
 import logging
 import os
 import re
+import shutil
+import time
+import uuid
 import zipfile
 import zlib
 from datetime import date
@@ -162,6 +165,42 @@ def _is_whole_zip(path: Path) -> bool:
         return False
 
 
+#: A live harvest writes its temporary files in one go, so one this many seconds old
+#: belongs to a process that was killed.
+STALE_PART_SECONDS = 3600
+
+
+def _new_part(path: Path) -> Path:
+    """A temporary name beside ``path`` that no other harvest uses. The stale ones are removed."""
+    ours = re.compile(re.escape(path.name) + r"\.(?:[0-9a-f]{32}\.(?:part|spare)|part)")
+    for file in path.parent.iterdir():
+        if ours.fullmatch(file.name):
+            try:
+                if time.time() - file.stat().st_mtime > STALE_PART_SECONDS:
+                    file.unlink()
+            except OSError as exc:  # another harvest removed it, or it is in use
+                LOG.debug("cannot remove the stale file %s: %s", file, exc)
+    return path.with_name(f"{path.name}.{uuid.uuid4().hex}.part")
+
+
+def _keep_as_old(path: Path, old: Path, seen: os.stat_result) -> None:
+    """Copy ``path`` to ``old``, unless another harvest has put the file of ``seen`` there.
+
+    A copy, not a move: ``path`` is never absent, and it stays when the new file
+    cannot take its place.
+    """
+    spare = path.with_name(f"{path.name}.{uuid.uuid4().hex}.spare")
+    try:
+        shutil.copyfile(path, spare)
+        # After the copy, so that a harvest that replaces ``path`` during it is seen.
+        kept = old.stat() if old.exists() else None
+        if not kept or (kept.st_size, kept.st_mtime_ns) != (seen.st_size, seen.st_mtime_ns):
+            shutil.copystat(path, spare)  # last, because a spare file with an old date reads as stale
+            os.replace(spare, old)
+    finally:
+        spare.unlink(missing_ok=True)
+
+
 def read_zip(source: str, path: Path, download: Callable[[], bytes], read: Callable[[BinaryIO], Rows],
              copy: Optional[Callable[[], bytes]] = None,
              is_older: Optional[Callable[[Rows, Rows], bool]] = None) -> Rows:
@@ -177,7 +216,8 @@ def read_zip(source: str, path: Path, download: Callable[[], bytes], read: Calla
     if path.parent.name == f"{source}.refresh":  # harvestkit --refresh collects in this folder of the dataset
         path = path.parent.parent / path.name
     old = path.with_name(path.name + ".old")
-    part = path.with_name(path.name + ".part")
+    # Before the check, so that a harvest that replaces ``path`` during it is seen.
+    seen = path.stat() if path.exists() else None
     saved = next((p for p in (path, old) if p.exists() and _is_whole_zip(p)), None)
 
     def rows_of(file: Path) -> Rows:
@@ -202,12 +242,13 @@ def read_zip(source: str, path: Path, download: Callable[[], bytes], read: Calla
             if saved_rows and is_older(rows, saved_rows):
                 raise ValueError(f"[{source}] the file of the site is older than the saved one")
         if saved == path and not filecmp.cmp(part, path, shallow=False):
-            os.replace(path, old)
+            _keep_as_old(path, old, seen)
         os.replace(part, path)
         return rows
 
     if saved and os.environ.get("PYSUBSTANCE_USE_SAVED") == "1":
         return rows_of_saved("PYSUBSTANCE_USE_SAVED is set")
+    part = _new_part(path)
     try:
         try:
             data = download()
