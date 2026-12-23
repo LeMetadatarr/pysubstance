@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.7a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.7a1) (2026-12-23)
+
+[Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.6a1...0.1.7a1)
+
+**Merged pull requests:**
+
+- fix: require the harvestkit that keeps the old file [\#20](https://github.com/LeMetadatarr/pysubstance/pull/20) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.6a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.6a1) (2026-12-23)
 
 [Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.5a1...0.1.6a1)
