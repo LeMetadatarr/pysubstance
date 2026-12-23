@@ -64,10 +64,10 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 | `arpabet` | string or null | ARPABET pronunciation when available. |
 | `categories` | list of strings | Psychoactive or therapeutic categories. |
 | `tripsit_summary` | string or null | Harm-reduction summary when available. |
-| `conflicts` | object | Field name to the list of values that the sources do not agree on. Each item has `source` and `value`. |
-| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end) or `absent` (no file). Empty when the build had every source. |
+| `conflicts` | object | Field name to the list of values that the sources do not agree on. Each item has `source` and `value`. When two ChEMBL molecules have one name, the last one fills the row. |
+| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). Empty when the build had every source. |
 
-A combination product gives no brand name, identifier or warning to its single substances. It stands only in `combinations`.
+A combination product gives no brand name, identifier or warning to its single substances. It stands in their `combinations`, and in a row of its own when a source has one for the combination, for example EMA.
 
 #### Boxed warnings
 
@@ -77,11 +77,11 @@ A combination product gives no brand name, identifier or warning to its single s
 
 Never show `null` as "no warning". Many labels cannot be joined: 20,566 of the 33,563 openFDA labels with a boxed warning (61%, openFDA data of 2026-12-21) have no substance name, generic name or UNII. They change no row, so `false` speaks only for the labels that have a name.
 
-A label is joined on `substance_name` and UNII first, then on `generic_name` without the words of salts and dosage forms. The harvest is complete when `openfda_labels_checkpoint.json` beside it says so. Without that file, no value is `false`.
+A label is joined on `substance_name` and UNII first, then on `generic_name` without the words of salts and dosage forms. The harvest is complete when `openfda_labels_checkpoint.json` beside it says so. Without that file, or when the labels file has a damaged line, no value is `false`.
 
 ### `unified_drugs.manifest.json`
 
-The build writes this file beside the dataset. It has the number of `rows`, `complete` (boolean), `incomplete_sources`, and two counts of labels with a boxed warning that no row shows: `boxed_warning_labels_without_a_name` and `boxed_warning_labels_of_no_row`.
+The build writes this file beside the dataset. It has the number of `rows`, `complete` (boolean), `incomplete_sources`, `damaged_lines` (for each source, how many lines were skipped and how many had bytes that are not UTF-8), and two counts of labels with a boxed warning that no row shows: `boxed_warning_labels_without_a_name` and `boxed_warning_labels_of_no_row`.
 
 ## How to generate it
 
@@ -100,7 +100,7 @@ pysubstance-harvest openfda_labels --output ~/.cache/metadatarr/scrapers/
 python -m pysubstance.unified --output ~/.cache/metadatarr/scrapers/
 ```
 
-`--input` names another folder for the harvested files. The build stops when a harvest did not reach its end. `--allow-partial` accepts it, and the rows and the manifest then name the cut source.
+`--input` names the folder of the harvested files. The default is `~/.cache/metadatarr/scrapers/`, also when `--output` names another folder. A harvest that did not reach its end is used as it is, with a warning, and the rows and the manifest name it.
 
 The individual harvests are resumable. You can stop any harvester with Ctrl-C and rerun the same command to continue from the last checkpoint.
 

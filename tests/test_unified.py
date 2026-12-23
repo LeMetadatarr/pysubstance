@@ -1,5 +1,6 @@
 """The unified build: unknown values, conflicts, the input folder. All rows are invented."""
 import json
+import time
 
 import pytest
 
@@ -8,13 +9,13 @@ from pysubstance import unified
 
 @pytest.fixture
 def build(tmp_path):
-    def run(*options, **harvests):
+    def run(**harvests):
         source, out = tmp_path / "in", tmp_path / "out"
         source.mkdir(exist_ok=True)
         for name, rows in harvests.items():
             text = rows if isinstance(rows, str) else "".join(json.dumps(r) + "\n" for r in rows)
             (source / f"{name}.jsonl").write_text(text)
-        unified.main(["--input", str(source), "--output", str(out), *options])
+        unified.main(["--input", str(source), "--output", str(out)])
         lines = (out / "unified_drugs.jsonl").read_text().splitlines()
         return {r["inn"]: r for r in map(json.loads, lines)}
     return run
@@ -105,7 +106,7 @@ def test_false_needs_a_complete_harvest_and_a_joined_label(build, labels_end, cu
     if cursor != "absent":
         labels_end(cursor)
         harvests["openfda_labels"] = labels
-    rows = build("--allow-partial", **harvests)
+    rows = build(**harvests)
     for name in ("FLUOROURACIL", "PAROXETINE HYDROCHLORIDE HEMIHYDRATE"):
         assert (rows[name]["black_box_warning"], rows[name]["withdrawn"]) == (expected, None)
         assert rows[name]["chembl_flags"] == {"withdrawn_flag": False, "black_box_warning": 0}
@@ -182,9 +183,7 @@ def test_a_checkpoint_without_a_cursor_is_not_complete(build, tmp_path):
     (tmp_path / "in").mkdir()
     (tmp_path / "in" / "openfda_labels_checkpoint.json").write_text('{"size": 0}')
     harvests = {"chembl_drugs": REAL_CHEMBL, "openfda_labels": [{**x, **PLAIN} for x in REAL_LABELS]}
-    with pytest.raises(ValueError, match="openfda_labels"):
-        build(**harvests)
-    row = build("--allow-partial")["FLUOROURACIL"]
+    row = build(**harvests)["FLUOROURACIL"]
     assert (row["black_box_warning"], row["incomplete_sources"]["openfda_labels"]) == (None, "cut")
 
 
@@ -269,8 +268,7 @@ PRODUCTS = {
 @pytest.mark.parametrize("source", PRODUCTS)
 def test_product_of_two_substances_is_a_combination_of_each(build, source):
     rows = build(chembl_drugs=[chembl("OXYCODONE", 1), chembl("NALOXONE", 2)], **{source: [PRODUCTS[source]]})
-    assert set(rows) == {"OXYCODONE", "NALOXONE"}
-    for row in rows.values():
+    for row in (rows["OXYCODONE"], rows["NALOXONE"]):
         listed, = row["combinations"]
         assert (listed["source"], listed["brand"], len(listed["substances"])) == (source, "B", 2)
         assert listed.get("id") == (None if source == "pmda_drugs" else "7")
@@ -285,13 +283,13 @@ def test_salt_and_its_active_part_are_one_substance(build):
     assert (row["brand_names"], row["country_ids"], row["combinations"]) == (["OXYCONTIN"], {"FR": ["7"]}, [])
 
 
-def test_two_molecules_with_one_name_keep_both(build):
-    row = build(chembl_drugs=[chembl("AAA", 1, withdrawn_flag=False, inchi=""),
-                              chembl("aaa", 2, withdrawn_flag=True, inchi="InChI=2")])["AAA"]
-    assert (row["chembl_id"], row["withdrawn"], row["inchi"]) == ("CHEMBL1", True, None)
+def test_the_last_of_two_molecules_with_one_name_fills_the_row(build):
+    row, = build(chembl_drugs=[chembl("AAA", 1, withdrawn_flag=True, inchi="InChI=1"),
+                               chembl("aaa", 2, withdrawn_flag=False, inchi="")]).values()
+    assert (row["inn"], row["chembl_id"], row["withdrawn"], row["inchi"]) == ("aaa", "CHEMBL2", True, None)
     assert row["conflicts"]["chembl_id"] == [
-        {"source": "chembl_drugs", "value": "CHEMBL1"}, {"source": "chembl_drugs", "value": "CHEMBL2"}]
-    assert row["conflicts"]["inchi"] == [{"source": "chembl_drugs", "value": "InChI=2"}]
+        {"source": "chembl_drugs", "value": "CHEMBL2"}, {"source": "chembl_drugs", "value": "CHEMBL1"}]
+    assert row["conflicts"]["inchi"] == [{"source": "chembl_drugs", "value": "InChI=1"}]
 
 
 def test_chembl_synonyms_are_kept_and_found(build):
@@ -324,7 +322,7 @@ def test_different_identifiers_and_codes_stay_visible(build):
                 who_atc=[{"atc_code": "C01AA03", "name": "aaa"}],
                 kegg_drugs=[{"kegg_id": "D1", "names": ["Aaa"], "formula": ""},
                             {"kegg_id": "D2", "names": ["Aaa"], "formula": "H2O"}])["AAA"]
-    assert (row["rxcui"], row["kegg_id"], row["molecular_formula"]) == ("1", "D1", None)
+    assert (row["rxcui"], row["kegg_id"], row["molecular_formula"]) == ("1", "D1", "H2O")
     assert row["atc_codes"] == ["A01AA01", "C01AA03"]
     assert {f: [c["value"] for c in found] for f, found in row["conflicts"].items()} == {
         "rxcui": ["1", "2"], "kegg_id": ["D1", "D2"], "atc_codes": ["B01AA02"]}
@@ -343,24 +341,35 @@ def test_row_without_conflict_has_an_empty_object(build):
     assert row["conflicts"] == {} and "_origin" not in row
 
 
-def test_cut_file_raises_and_the_earlier_output_stays(build, tmp_path):
-    build(chembl_drugs=[chembl("AAA")])
-    with pytest.raises(ValueError, match="chembl_drugs.jsonl, line 2"):
-        build(chembl_drugs=json.dumps(chembl("BBB")) + '\n{"chembl_id": "CH')
-    assert [json.loads(x)["inn"] for x in (tmp_path / "out" / "unified_drugs.jsonl").read_text().splitlines()] == ["AAA"]
-
-
-def test_harvest_that_did_not_end_raises(build, tmp_path):
+def test_damaged_lines_are_skipped_and_counted(build, tmp_path, capsys):
     (tmp_path / "in").mkdir()
-    checkpoint = tmp_path / "in" / "chembl_drugs_checkpoint.json"
-    checkpoint.write_text('{"cursor": 100, "total": 1}')
-    with pytest.raises(ValueError, match="chembl_drugs"):
-        build(chembl_drugs=[chembl("AAA")])
-    assert build("--allow-partial")["AAA"]["incomplete_sources"]["chembl_drugs"] == "cut"
+    (tmp_path / "in" / "chembl_drugs.jsonl").write_bytes(
+        json.dumps(chembl("AAA")).encode() + b'\n[1]\n{"chembl_id": "X", "pref_name": "B\xffB"}\n{"chembl_id": "CH')
+    rows = build()
+    assert set(rows) == {"AAA", "B\ufffdB"}
+    assert rows["AAA"]["incomplete_sources"]["chembl_drugs"] == "damaged"
+    manifest = json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())
+    assert manifest["damaged_lines"] == {"chembl_drugs": {"skipped_lines": 2, "lines_with_replaced_bytes": 1}}
+    assert "chembl_drugs.jsonl: 2 lines skipped" in capsys.readouterr().err
+
+
+def test_a_damaged_labels_file_does_not_say_that_there_is_no_warning(build, labels_end):
+    labels_end()
+    text = json.dumps(label("AAA", **PLAIN)) + '\n{"set_id": "L2", "substance_na'
+    assert build(chembl_drugs=[chembl("AAA")], openfda_labels=text)["AAA"]["black_box_warning"] is None
+
+
+@pytest.mark.parametrize("checkpoint", ['{"cursor": 100, "total": 1}', '{"size": 0}', '{"cur'])
+def test_a_cut_harvest_is_used_and_marked(build, tmp_path, capsys, checkpoint):
+    (tmp_path / "in").mkdir()
+    path = tmp_path / "in" / "chembl_drugs_checkpoint.json"
+    path.write_text(checkpoint)
+    assert build(chembl_drugs=[chembl("AAA")])["AAA"]["incomplete_sources"]["chembl_drugs"] == "cut"
+    assert "chembl_drugs: the harvest did not reach its end" in capsys.readouterr().err
     manifest = json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())
     assert (manifest["complete"], manifest["incomplete_sources"]["chembl_drugs"]) == (False, "cut")
-    checkpoint.write_text('{"cursor": null, "total": 1}')
-    assert set(build()) == {"AAA"}
+    path.write_text('{"cursor": null, "total": 1}')
+    assert "chembl_drugs" not in build()["AAA"]["incomplete_sources"]
 
 
 def test_absent_harvests_are_named(build, tmp_path):
@@ -378,15 +387,80 @@ def test_whole_build_is_marked_complete(build, tmp_path):
     assert json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())["complete"] is True
 
 
-def test_folder_without_a_harvest_raises(build):
-    with pytest.raises(FileNotFoundError):
-        build()
+def test_folder_without_a_harvest_gives_an_empty_table(build, tmp_path):
+    assert build() == {}
+    assert json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())["rows"] == 0
 
 
-def test_input_is_the_output_folder_by_default(tmp_path):
-    (tmp_path / "chembl_drugs.jsonl").write_text(json.dumps(chembl("AAA")) + "\n")
-    unified.main(["--output", str(tmp_path)])
-    assert json.loads((tmp_path / "unified_drugs.jsonl").read_text())["inn"] == "AAA"
+def test_input_is_the_default_folder_also_with_an_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    default, out = tmp_path / ".cache" / "metadatarr" / "scrapers", tmp_path / "out"
+    for folder, name in ((default, "AAA"), (out, "BBB")):
+        folder.mkdir(parents=True)
+        (folder / "chembl_drugs.jsonl").write_text(json.dumps(chembl(name)) + "\n")
+    unified.main(["--output", str(out)])
+    assert json.loads((out / "unified_drugs.jsonl").read_text())["inn"] == "AAA"
+
+
+def test_ema_combination_has_a_row_and_stands_at_its_substances(build):
+    rows = build(chembl_drugs=[chembl("OXYCODONE", 1), chembl("NALOXONE", 2)], ema_epar=[PRODUCTS["ema_epar"]])
+    assert set(rows) == {"OXYCODONE", "NALOXONE", "oxycodone / naloxone"}
+    assert rows["oxycodone / naloxone"]["country_ids"] == {"EU": ["7"]}
+    for name in ("OXYCODONE", "NALOXONE"):
+        assert rows[name]["country_ids"] == {}
+        assert [c["id"] for c in rows[name]["combinations"]] == ["7"]
+
+
+def test_brand_of_a_label_goes_to_the_row_of_its_generic_name(build):
+    rows = build(chembl_drugs=[chembl("OXYCODONE", 1), chembl("OXYCODONE HYDROCHLORIDE", 2), chembl("NAPROXEN", 3)],
+                 openfda_labels=[
+                     label("OXYCODONE TEREPHTHALATE", generic="Oxycodone", brand_name="A"),
+                     label("OXYCODONE HYDROCHLORIDE", generic="Oxycodone", brand_name="B"),
+                     label("NAPROXEN", "ESOMEPRAZOLE", generic="Naproxen", brand_name="C"),
+                     {**label(), "substance_name": "NAPROXEN", "brand_name": "D"}])
+    assert {n: r["brand_names"] for n, r in rows.items()} == {
+        "OXYCODONE": ["A", "B"], "OXYCODONE HYDROCHLORIDE": ["B"], "NAPROXEN": ["D"]}
+
+
+def test_each_name_of_one_substance_is_tried(build):
+    rows = build(chembl_drugs=[chembl("OXYCODONE TEREPHTHALATE", 1), chembl("NAPROXEN, DRIED", 2)],
+                 fda_ndc=[{"substance_name": "OXYCODONE HYDROCHLORIDE; OXYCODONE TEREPHTHALATE", "brand_name": "A"}],
+                 anvisa_drugs=[{"principio_ativo": "naproxen, dried", "nome_produto": "B"}])
+    assert [r["brand_names"] for r in rows.values()] == [["A"], ["B"]]
+
+
+@pytest.mark.parametrize("substances", [["CHLORHYDRATE D'OXYCODONE", "OXYCODONE"],
+                                        [{"name": "CHLORHYDRATE D'OXYCODONE"}, {"name": "OXYCODONE"}]])
+def test_ansm_harvest_without_link_numbers(build, substances):
+    row = build(chembl_drugs=[chembl("OXYCODONE")], ansm_drugs=[
+        {"specialite_name": "OXYCONTIN", "cis_code": "7", "substances": substances}])["OXYCODONE"]
+    assert (row["brand_names"], row["country_ids"]) == (["OXYCONTIN"], {"FR": ["7"]})
+
+
+def test_dutch_combination_joins_the_row_of_its_atc_code_only(build):
+    rows = build(chembl_drugs=[chembl("OXYCODONE", atc_classifications=["N02AA55"])],
+                 who_atc=[{"atc_code": "N02AA55", "name": "oxycodone and naloxone"}],
+                 cbg_drugs=[{**PRODUCTS["cbg_drugs"], "atc": "N02AA55"}])
+    assert (rows["OXYCODONE"]["brand_names"], rows["oxycodone and naloxone"]["brand_names"]) == ([], ["B"])
+
+
+def test_the_last_summary_and_the_first_alias_of_tripsit_stay(build):
+    row = {"properties": {"summary": "one"}, "aliases": ["Shared"]}
+    rows = build(tripsit_drugs=[{**row, "pretty_name": "AAA"}, {**row, "pretty_name": "BBB"},
+                                {"pretty_name": "AAA", "summary": "two"}],
+                 cmu_pronunciations=[{"term": "shared", "arpabet": "X"}])
+    assert (rows["AAA"]["tripsit_summary"], rows["AAA"]["arpabet"], rows["BBB"]["arpabet"]) == ("two", "X", None)
+    assert [c["value"] for c in rows["AAA"]["conflicts"]["tripsit_summary"]] == ["two", "one"]
+
+
+def test_joining_long_label_names_is_fast():
+    """Each group of words of a name is looked up. A full harvest has some 250,000 labels."""
+    canonical = {f"drug{i}": unified._empty_entry(f"DRUG{i}") for i in range(2000)}
+    warnings = unified._Warnings(canonical, {}, {})
+    start = time.perf_counter()
+    for i in range(20_000):
+        warnings.add({"substance_name": [f"DRUG{i % 2000} a b c d e f g h N{i}"], "boxed_warning": ""})
+    assert time.perf_counter() - start < 30
 
 
 @pytest.mark.xfail(strict=True, reason="issue 12: heilmittelcode is a category, and the harvest has no ATC code")
