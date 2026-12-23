@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from types import SimpleNamespace
 from datetime import datetime, timedelta
 
 import pytest
@@ -667,7 +668,7 @@ def test_anvisa_drugs_fetch_parses_csv(monkeypatch):
     )
 
     class _FakeResp:
-        headers = {}
+        raw = SimpleNamespace(length_remaining=None)
 
         def raise_for_status(self):
             pass
@@ -719,7 +720,7 @@ def test_cbg_drugs_fetch_skips_empty_productnaam(monkeypatch):
     )
 
     class _FakeResp:
-        headers = {}
+        raw = SimpleNamespace(length_remaining=None)
 
         def raise_for_status(self):
             pass
@@ -762,7 +763,7 @@ def test_isp_drugs_fetch_parses_csv(monkeypatch):
     )
 
     class _FakeResp:
-        headers = {}
+        raw = SimpleNamespace(length_remaining=None)
 
         def __init__(self, content):
             self.content = content

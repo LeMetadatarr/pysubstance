@@ -19,6 +19,7 @@ from pathlib import Path
 import openpyxl
 import pytest
 import requests
+import urllib3
 
 import pysubstance.harvest  # noqa: F401  registers the sources
 from harvestkit.engine import all_sources
@@ -386,9 +387,10 @@ class Net:
             status, body = 200, self.body(full)
         resp = requests.Response()
         resp.status_code, resp.url = status, full
-        resp.raw = io.BytesIO(body.encode() if isinstance(body, str) else body)
+        # urllib3 before 2 does not enforce the length.
+        resp.raw = urllib3.HTTPResponse(io.BytesIO(body.encode() if isinstance(body, str) else body), self.headers,
+                                        preload_content=False, enforce_content_length=False)
         resp.encoding = "utf-8"
-        resp.headers.update(self.headers)
         return resp
 
 
@@ -545,6 +547,104 @@ def test_the_earlier_file_stands_in_when_the_site_gives_none(make, name, bad, tm
     assert [p.name for p in tmp_path.iterdir()] == [CACHED[name]]
 
 
+def unreadable(name):
+    """A whole file of a source of CACHED without the table that is read."""
+    if name in ("fda_ndc", "health_canada_drugs"):
+        return zipped(readme="moved")
+    return Table(["Notice"], ["moved"]).xlsx(sheet="Other")
+
+
+@pytest.mark.parametrize("name", CACHED)
+def test_a_whole_file_that_cannot_be_read_does_not_replace_the_earlier_one(make, name, tmp_path, caplog):
+    good = make(name)[0].fetch(0)
+    whole = (tmp_path / CACHED[name]).read_bytes()
+    os.utime(tmp_path / CACHED[name], (0, 1_700_000_000))
+    routes = [(part, (lambda t: unreadable(name)) if part != "verzeichnisse" else body)
+              for part, body in SOURCES[name][1]]
+    for _ in range(2):
+        assert make(name, routes)[0].fetch(0) == good
+        assert "2023-11-1" in caplog.text
+        assert (tmp_path / CACHED[name]).read_bytes() == whole
+        assert [p.name for p in tmp_path.iterdir()] == [CACHED[name]]
+    (tmp_path / CACHED[name]).unlink()
+    with pytest.raises(STOPS):
+        make(name, routes)[0].fetch(0)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("name", CACHED)
+def test_the_replaced_file_is_kept_as_old(make, name, tmp_path):
+    """A user can have placed it by hand."""
+    good = make(name)[0].fetch(0)
+    first = (tmp_path / CACHED[name]).read_bytes()
+    routes = [(part, (lambda t: first) if part != "verzeichnisse" else body) for part, body in SOURCES[name][1]]
+    tables = with_new_value(name)[2]
+    make(name, tables=tables)[0].fetch(0)
+    second = (tmp_path / CACHED[name]).read_bytes()
+    old = tmp_path / (CACHED[name] + ".old")
+    assert second != first == old.read_bytes()
+    same = [(part, (lambda t: second) if part != "verzeichnisse" else body) for part, body in SOURCES[name][1]]
+    make(name, same)[0].fetch(0)
+    assert old.read_bytes() == first, "the same file again is no new one"
+    (tmp_path / CACHED[name]).write_bytes(second[:50])
+    src, net = make(name)
+    net.bad = (500, "")
+    assert src.fetch(0) == good
+    assert make(name, routes)[0].fetch(0) == good
+    assert old.read_bytes() == first, "a damaged file replaces nothing"
+
+
+@pytest.mark.parametrize("name", CACHED)
+def test_a_saved_file_is_read_without_a_request_when_the_user_asks(make, name, tmp_path, monkeypatch, caplog):
+    good = make(name)[0].fetch(0)
+    os.utime(tmp_path / CACHED[name], (0, 1_700_000_000))
+    monkeypatch.setenv("PYSUBSTANCE_USE_SAVED", "1")
+    src, net = make(name, tables=with_new_value(name)[2])
+    assert src.fetch(0) == good
+    assert net.urls == []
+    assert "2023-11-1" in caplog.text
+    (tmp_path / CACHED[name]).write_bytes(b"PK cut")
+    assert make(name)[0].fetch(0) == good
+
+
+@pytest.mark.parametrize("name", CACHED)
+def test_a_refresh_uses_the_file_of_the_dataset_folder(make, name, tmp_path):
+    """harvestkit --refresh collects in the folder "<dataset>.refresh"."""
+    good = make(name)[0].fetch(0)
+    refresh = tmp_path / f"{name}.refresh"
+    src, net = make(name, folder=refresh)
+    net.bad = (500, "")
+    assert src.fetch(0) == good
+    assert not list(refresh.iterdir())
+
+
+def health_canada(date, status):
+    """The tables of an extract whose newest change has this date."""
+    tables = [Table(t.columns, *t.rows, needed=t.needed, header=t.header) for t in SOURCES["health_canada_drugs"][0]]
+    tables[0].rows = [[date if c == "30-JAN-2024" else c for c in row] for row in tables[0].rows]
+    tables[3].rows = [[status if c == "CANCELLED POST MARKET" else c for c in row] for row in tables[3].rows]
+    return tables
+
+
+@pytest.mark.parametrize("date, taken", [("29-JAN-2024", False), ("30-JAN-2024", True), ("01-FEB-2024", True),
+                                         ("30-FEB-2024", False)])
+@pytest.mark.parametrize("address", ["dpd_data_extract.zip", "health-products.canada.ca"])
+def test_a_fallback_address_does_not_replace_a_newer_file(make, address, date, taken, tmp_path, caplog):
+    make("health_canada_drugs")[0].fetch(0)
+    whole = SOURCES["health_canada_drugs"][1][0][1]
+    tables = health_canada(date, "DORMANT")
+    src, _ = make("health_canada_drugs", [(address, whole), ("", HTML)], tables=tables)
+    assert src.fetch(0)[0][0]["status"] == ("DORMANT" if taken else "CANCELLED POST MARKET")
+    assert (tmp_path / (CACHED["health_canada_drugs"] + ".old")).exists() == taken
+    assert ("saved on" in caplog.text) != taken
+
+
+def test_the_first_address_of_health_canada_replaces_the_file_at_any_date(make):
+    make("health_canada_drugs")[0].fetch(0)
+    src, _ = make("health_canada_drugs", tables=health_canada("29-JAN-2024", "DORMANT"))
+    assert src.fetch(0)[0][0]["status"] == "DORMANT"
+
+
 def test_an_archived_copy_does_not_replace_the_earlier_file(make):
     """The user can place the file of Health Canada by hand; the copy of the archive can be older."""
     field, new, tables = with_new_value("health_canada_drugs")
@@ -571,17 +671,20 @@ def test_a_list_that_is_cut_at_a_line_end_stops(make, name):
         src.fetch(0)
 
 
-def test_the_length_of_a_compressed_answer_is_that_of_its_compressed_bytes():
-    """A real answer over the loopback address."""
-    body = gzip.compress(b"line\n" * 1000)
-
+@pytest.mark.parametrize("headers, sent", [
+    ({"Content-Encoding": "gzip", "Content-Length": "{}"}, gzip.compress(b"line\n" * 1000)),
+    ({"Content-Length": "{0}, {0}"}, b"line\n" * 1000),
+    ({"Content-Length": "{}", "Transfer-Encoding": "chunked"}, b"1388\r\n" + b"line\n" * 1000 + b"\r\n0\r\n\r\n"),
+], ids=["compressed", "doubled", "chunked"])
+def test_whole_answers_over_the_loopback_address(headers, sent):
+    """The length is that of the compressed bytes. Some servers send it twice, or with chunks."""
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200)
-            self.send_header("Content-Encoding", "gzip")
-            self.send_header("Content-Length", str(len(body)))
+            for name, value in headers.items():
+                self.send_header(name, value.format(len(sent)))
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(sent)
 
         def log_message(self, *args):
             pass
@@ -590,7 +693,7 @@ def test_the_length_of_a_compressed_answer_is_that_of_its_compressed_bytes():
     threading.Thread(target=server.handle_request, daemon=True).start()
     answer = requests.get(f"http://127.0.0.1:{server.server_port}/", timeout=10)
     server.server_close()
-    assert len(answer.content) == 5000 != len(body)
+    assert len(answer.content) == 5000
     _checks.need_whole("x", answer)
 
 
@@ -602,6 +705,19 @@ def test_kegg_list_must_have_as_many_drugs_as_kegg_says(make, count, whole):
         assert src.fetch(0)[0]
     else:
         with pytest.raises(ValueError, match="1 of"):
+            src.fetch(0)
+
+
+@pytest.mark.parametrize("second, whole", [("1", True), ("2", False)])
+def test_kegg_is_asked_again_when_the_list_is_short(make, second, whole):
+    """KEGG can remove an entry between the two requests."""
+    counts = iter(["2", second])
+    src, _ = make("kegg_drugs", [("info/drug", lambda t: f"dr               {next(counts)} entries\n"),
+                                 *SOURCES["kegg_drugs"][1][1:]])
+    if whole:
+        assert src.fetch(0)[0]
+    else:
+        with pytest.raises(ValueError, match="1 of 2"):
             src.fetch(0)
 
 
