@@ -522,7 +522,7 @@ def with_new_value(name):
     field, value = SOURCES[name][2]
     new = {"fda_ndc": "CIII", "health_canada_drugs": "MARKETED", "pharmac_drugs": "181",
            "swissmedic_drugs": "1999-01-01"}[name]
-    return field, new, [Table(t.columns, *[[new if str(c)[:10] == value else c for c in row] for row in t.rows],
+    return field, new, [Table(t.columns, *[[new if str(c) in (value, value + " 00:00:00") else c for c in row] for row in t.rows],
                               needed=t.needed, header=t.header) for t in SOURCES[name][0]]
 
 
