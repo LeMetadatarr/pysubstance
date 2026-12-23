@@ -6,7 +6,7 @@ drug-related JSONL files of a harvest folder.
 An unknown value is null: ``withdrawn: null`` means that no source tells. When
 two sources differ, the first value stays in the field and ``conflicts`` names
 each value with its source. For ``withdrawn`` and ``black_box_warning`` a
-warning wins over its absence.
+warning wins over its absence, and false needs a source that states it.
 
 A product or a label with several substances stands in ``combinations`` of each
 of them, and gives no other field. ``incomplete_sources`` of each row, and the
@@ -80,6 +80,7 @@ def _empty_entry(inn: str) -> dict:
         "first_approval": None,
         "withdrawn": None,
         "black_box_warning": None,
+        "chembl_flags": None,
         "usan_stem": None,
         "molecular_formula": None,
         "smiles": None,
@@ -103,10 +104,9 @@ _WARNINGS = ("withdrawn", "black_box_warning")
 
 
 def _flag(value):
-    """True, False, or None for an unknown value. ChEMBL writes 1, 0 and -1."""
-    if value == 1:
-        return True
-    return False if value == 0 else None
+    """True or None. ChEMBL documents 0 as the default value of its flags, so 0
+    does not say that there is no warning."""
+    return True if value == 1 else None
 
 
 def _conflict(entry: dict, field: str, value, source: str, **more):
@@ -250,7 +250,7 @@ def _add_product(canonical: dict, name: str, source: str, country: str, separato
 # ---------------------------------------------------------------------------
 
 class _Warnings:
-    """Joins the labels with a boxed warning to the rows.
+    """Joins the labels to the rows, to tell which substance has a boxed warning.
 
     A label is certain for the substance that it names and for that name without
     salt and form words. It is not certain for another salt, or for a substance
@@ -265,12 +265,15 @@ class _Warnings:
             self.bases.setdefault(_base(key), []).append(entry)
         self.certain: set[int] = set()  # id of an entry
         self.doubtful: dict[int, dict] = {}  # id of an entry -> name on the label -> labels
+        self.clear: set[int] = set()  # id of an entry with a certain label without a warning
+        self.combined: set[int] = set()  # id of an entry in a combination with a warning
         self.entries = {id(e): e for e in canonical.values()}
         self.nameless = 0
         self.unknown = 0
 
     def add(self, label: dict):
-        """Take one label with a boxed warning."""
+        """Take one label, with or without a boxed warning."""
+        boxed = bool(label.get("boxed_warning"))
         listed = label.get("substance_name") or []
         uniis = label.get("unii") or []
         by_unii = [self.uniis[u] for u in uniis if u in self.uniis]
@@ -279,13 +282,17 @@ class _Warnings:
         generic = _parts(label.get("generic_name") or "", r";|/|\+|,|\band\b|\bwith\b")
         names = _parts(";".join(listed), ";") or generic
         if not names:
-            self.nameless += 1
+            self.nameless += boxed
             return
         if len(names) > 1:
+            if not boxed:
+                return
             known = _combine(self.canonical, names, {
                 "source": "openfda_labels", "country": "US", "brand": label.get("brand_name"),
                 "id": label.get("set_id"), "boxed_warning": True})
             self.unknown += not known
+            for name in names:
+                self.combined.update(*self._join(name))
             return
         certain, doubtful = set(), set()
         for name in [*listed, *by_unii] or names:
@@ -298,6 +305,10 @@ class _Warnings:
         for name in generic:
             sure, unsure = self._join(name)
             doubtful |= sure | unsure
+        if not boxed:
+            if "boxed_warning" in label:
+                self.clear |= certain
+            return
         self.certain |= certain
         for number in doubtful - self.certain:
             self.doubtful.setdefault(number, {}).setdefault(names[0], []).append(label.get("set_id"))
@@ -316,19 +327,23 @@ class _Warnings:
                     doubtful.add(id(self.canonical[part]))
         return certain, doubtful - certain
 
-    def settle(self):
-        """Set the flag of each row, after the last label."""
+    def settle(self, complete: bool):
+        """Set the flag of each row, after the last label.
+
+        Only a harvest that is known to be complete can say that no label has
+        a warning.
+        """
         for number in self.certain:
             _claim(self.entries[number], "black_box_warning", True, "openfda_labels")
         for number, labels in self.doubtful.items():
             entry = self.entries[number]
             if entry["black_box_warning"] is True:
                 continue
-            if entry["black_box_warning"] is False:
-                _conflict(entry, "black_box_warning", False, entry["_origin"]["black_box_warning"])
-            entry["black_box_warning"] = None
             for name, ids in labels.items():
                 _conflict(entry, "black_box_warning", True, "openfda_labels", name=name, labels=ids)
+        if complete:
+            for number in self.clear - self.certain - self.doubtful.keys() - self.combined:
+                _claim(self.entries[number], "black_box_warning", False, "openfda_labels")
 
 
 #: Every harvest that the build reads.
@@ -401,6 +416,7 @@ def build(cache_dir: Path, output_dir: Path, allow_partial: bool = False):
         fill = entry is None  # a second molecule with the same name fills nothing
         if entry is None:
             entry = canonical[key] = _empty_entry(pref)
+            entry["chembl_flags"] = {f: row.get(f) for f in ("withdrawn_flag", "black_box_warning")}
         for field, value in fields.items():
             _claim(entry, field, value, "chembl_drugs", fill=fill)
         _claim_atc(entry, row.get("atc_classifications", []), "chembl_drugs")
@@ -617,13 +633,13 @@ def build(cache_dir: Path, output_dir: Path, allow_partial: bool = False):
              for source in ("drugbank_open", "who_inn") for row in load_jsonl(source, cache_dir) if row.get("unii")}
     warnings = _Warnings(canonical, uniis)
     for row in load_jsonl("openfda_labels", cache_dir):
-        if row.get("boxed_warning"):
-            warnings.add(row)
+        warnings.add(row)
         substances = row.get("substance_name") or [row.get("generic_name") or ""]
         entry = canonical.get(normalize(substances[0])) if len(substances) == 1 else None
         if entry is not None:
             _add_brand(entry, (row.get("brand_name") or "").strip())
-    warnings.settle()
+    warnings.settle(complete=(cache_dir / "openfda_labels_checkpoint.json").exists()
+                    and "openfda_labels" not in incomplete)
 
     print(f"  After country datasets: {len(set(id(v) for v in canonical.values())):,} unique entries")
 
@@ -724,6 +740,7 @@ def build(cache_dir: Path, output_dir: Path, allow_partial: bool = False):
     print(f"  With brand names:        {has_brand:>8,}")
     print(f"  With IPA pronunciation:  {has_ipa:>8,}")
     print(f"  With a conflict:         {sum(1 for r in rows_out if r['conflicts']):>8,}")
+    print(f"  Boxed warning unknown:   {sum(1 for r in rows_out if r['black_box_warning'] is None):>8,}")
     print(f"  Withdrawn is unknown:    {sum(1 for r in rows_out if r['withdrawn'] is None):>8,}")
     print("=" * 50)
 

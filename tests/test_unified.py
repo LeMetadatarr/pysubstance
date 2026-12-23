@@ -30,15 +30,17 @@ def syn(name):
 
 @pytest.mark.parametrize("given, expected", [
     ({}, None), ({"withdrawn_flag": None}, None),
-    ({"withdrawn_flag": False}, False), ({"withdrawn_flag": True}, True),
+    ({"withdrawn_flag": False}, None), ({"withdrawn_flag": True}, True),
 ])
 def test_withdrawn_is_null_when_nobody_tells(build, given, expected):
     assert build(chembl_drugs=[chembl("AAA", **given)])["AAA"]["withdrawn"] is expected
 
 
-@pytest.mark.parametrize("given, expected", [(None, None), (-1, None), (0, False), (1, True)])
-def test_black_box_warning_is_carried(build, given, expected):
-    assert build(chembl_drugs=[chembl("AAA", black_box_warning=given)])["AAA"]["black_box_warning"] is expected
+@pytest.mark.parametrize("given, expected", [(None, None), (-1, None), (0, None), (1, True)])
+def test_only_a_warning_of_chembl_is_a_statement(build, given, expected):
+    row = build(chembl_drugs=[chembl("AAA", black_box_warning=given)])["AAA"]
+    assert row["black_box_warning"] is expected
+    assert row["chembl_flags"] == {"withdrawn_flag": None, "black_box_warning": given}
 
 
 def test_substance_that_chembl_does_not_have_is_unknown(build):
@@ -46,12 +48,11 @@ def test_substance_that_chembl_does_not_have_is_unknown(build):
     assert (row["withdrawn"], row["black_box_warning"]) == (None, None)
 
 
-def test_boxed_warning_of_a_label_wins_and_the_conflict_stays(build):
+def test_boxed_warning_of_a_label_wins_and_the_chembl_value_stays_visible(build):
     row = build(chembl_drugs=[chembl("AAA", black_box_warning=0)],
                 openfda_labels=[{"generic_name": "", "substance_name": ["AAA"], "boxed_warning": "WARNING"}])["AAA"]
-    assert row["black_box_warning"] is True
-    assert row["conflicts"]["black_box_warning"] == [
-        {"source": "chembl_drugs", "value": False}, {"source": "openfda_labels", "value": True}]
+    assert (row["black_box_warning"], row["conflicts"]) == (True, {})
+    assert row["chembl_flags"]["black_box_warning"] == 0
 
 
 def test_label_of_a_combination_warns_about_no_single_substance(build):
@@ -67,6 +68,82 @@ def label(*substances, generic="", number="L1", **fields):
 
 SAFE = {"black_box_warning": 0}
 
+#: Fields of real records: ChEMBL, and the openFDA labels 199ef964 and 009d8b89.
+REAL_CHEMBL = [
+    chembl("FLUOROURACIL", 185, withdrawn_flag=False, black_box_warning=0),
+    chembl("PAROXETINE HYDROCHLORIDE HEMIHYDRATE", 1256912, withdrawn_flag=False, black_box_warning=0)]
+REAL_LABELS = [
+    label("FLUOROURACIL", generic="FLUOROURACIL", number="199ef964-8a9b-403e-a2ae-759280b3d1d1",
+          brand_name="FLUOROURACIL", boxed_warning="WARNING: SERIOUS ADVERSE REACTIONS OR DEATH IN PATIENTS "
+                                                   "WITH COMPLETE DPD DEFICIENCY"),
+    label("PAROXETINE HYDROCHLORIDE HEMIHYDRATE", generic="PAROXETINE HYDROCHLORIDE HEMIHYDRATE",
+          number="009d8b89-eab9-43ba-b077-86bfa993a745", brand_name="Paroxetine",
+          boxed_warning="WARNING: SUICIDAL THOUGHTS AND BEHAVIORS")]
+PLAIN = {"boxed_warning": ""}
+
+
+@pytest.fixture
+def labels_end(tmp_path):
+    """Writes the checkpoint of the labels harvest: at its end, or before it."""
+    def write(cursor=None):
+        (tmp_path / "in").mkdir(exist_ok=True)
+        (tmp_path / "in" / "openfda_labels_checkpoint.json").write_text(json.dumps({"cursor": cursor}))
+    return write
+
+
+@pytest.mark.parametrize("cursor, labels, expected", [
+    ("absent", None, None),
+    ({"part": 3, "skip": 0}, [], None),  # cut before both labels
+    ({"part": 3, "skip": 0}, [{**x, **PLAIN} for x in REAL_LABELS], None),
+    (None, [label(generic=""), label("ASPIRIN", **PLAIN)], None),  # complete, but no label joined
+    (None, [{**x, **PLAIN} for x in REAL_LABELS], False),
+    (None, [{**x, **PLAIN, "set_id": "L2"} for x in REAL_LABELS] + REAL_LABELS, True),
+    (None, REAL_LABELS, True),
+], ids=["absent", "cut", "cut, joined", "nothing joined", "no warning", "one of two warns", "warning"])
+def test_false_needs_a_complete_harvest_and_a_joined_label(build, labels_end, cursor, labels, expected):
+    harvests = {"chembl_drugs": REAL_CHEMBL}
+    if cursor != "absent":
+        labels_end(cursor)
+        harvests["openfda_labels"] = labels
+    rows = build("--allow-partial", **harvests)
+    for name in ("FLUOROURACIL", "PAROXETINE HYDROCHLORIDE HEMIHYDRATE"):
+        assert (rows[name]["black_box_warning"], rows[name]["withdrawn"]) == (expected, None)
+        assert rows[name]["chembl_flags"] == {"withdrawn_flag": False, "black_box_warning": 0}
+
+
+def test_labels_without_a_checkpoint_are_not_known_to_be_complete(build):
+    row = build(chembl_drugs=[chembl("AAA")], openfda_labels=[label("AAA", **PLAIN)])["AAA"]
+    assert row["black_box_warning"] is None
+
+
+def test_a_warning_of_chembl_wins_over_a_label_without_one(build, labels_end):
+    labels_end()
+    row = build(chembl_drugs=[chembl("AAA", black_box_warning=1)], openfda_labels=[label("AAA", **PLAIN)])["AAA"]
+    assert row["black_box_warning"] is True
+    assert row["conflicts"]["black_box_warning"] == [
+        {"source": "chembl_drugs", "value": True}, {"source": "openfda_labels", "value": False}]
+
+
+@pytest.mark.parametrize("other", [
+    label("PAROXETINE MESYLATE"), label("PAROXETINE", "ASPIRIN"), label("PAROXETINE", "ASPIRIN", **PLAIN)],
+    ids=["another salt warns", "a combination warns", "a combination does not warn"])
+def test_other_labels_of_the_substance_against_false(build, labels_end, other):
+    labels_end()
+    name = "PAROXETINE HYDROCHLORIDE"
+    row = build(chembl_drugs=[chembl("PAROXETINE", 1), chembl(name, 2)],
+                openfda_labels=[label("PAROXETINE HYDROCHLORIDE", **PLAIN), other])
+    expected = {"PAROXETINE MESYLATE": (True, None), "PAROXETINE": (None, None)}[other["substance_name"][0]]
+    if not other["boxed_warning"]:
+        expected = (False, False)
+    assert (row["PAROXETINE"]["black_box_warning"], row[name]["black_box_warning"]) == expected
+
+
+def test_a_label_of_another_salt_without_a_warning_is_no_evidence(build, labels_end):
+    labels_end()
+    row = build(chembl_drugs=[chembl("PAROXETINE HYDROCHLORIDE")],
+                openfda_labels=[label("PAROXETINE MESYLATE", **PLAIN)])["PAROXETINE HYDROCHLORIDE"]
+    assert row["black_box_warning"] is None
+
 
 @pytest.mark.parametrize("found", [
     label("OXYCODONE HYDROCHLORIDE"),
@@ -78,9 +155,7 @@ SAFE = {"black_box_warning": 0}
 ], ids=lambda f: f"{f['substance_name']} {f['generic_name']}")
 def test_warning_on_a_salt_or_a_form_is_of_the_substance(build, found):
     row = build(chembl_drugs=[chembl("OXYCODONE", **SAFE)], openfda_labels=[found])["OXYCODONE"]
-    assert row["black_box_warning"] is True
-    assert row["conflicts"]["black_box_warning"] == [
-        {"source": "chembl_drugs", "value": False}, {"source": "openfda_labels", "value": True}]
+    assert (row["black_box_warning"], row["conflicts"]) == (True, {})
 
 
 def test_label_finds_the_substance_by_its_unii(build):
@@ -102,14 +177,13 @@ def test_label_that_is_not_certain_makes_the_flag_unknown(build, inn, found):
     assert row["black_box_warning"] is None
     name = found["substance_name"][0]
     assert row["conflicts"]["black_box_warning"] == [
-        {"source": "chembl_drugs", "value": False},
         {"source": "openfda_labels", "value": True, "name": name, "labels": ["L1", "L2"]}]
 
 
 @pytest.mark.parametrize("inn", ["CHLORIDE", "SODIUM", "ASPIRIN"])
 def test_label_of_another_substance_changes_nothing(build, inn):
     row = build(chembl_drugs=[chembl(inn, **SAFE)], openfda_labels=[label("SODIUM CHLORIDE"), label("IBUPROFEN")])[inn]
-    assert (row["black_box_warning"], row["conflicts"]) == (False, {})
+    assert (row["black_box_warning"], row["conflicts"]) == (None, {})
 
 
 @pytest.mark.parametrize("found", [
@@ -119,7 +193,7 @@ def test_label_of_two_substances_is_a_combination_of_each(build, found):
     rows = build(chembl_drugs=[chembl("NAPROXEN", 1, **SAFE), chembl("ESOMEPRAZOLE", 2, **SAFE)],
                  openfda_labels=[found])
     for name in ("NAPROXEN", "ESOMEPRAZOLE"):
-        assert (rows[name]["black_box_warning"], rows[name]["conflicts"]) == (False, {})
+        assert (rows[name]["black_box_warning"], rows[name]["conflicts"]) == (None, {})
         listed, = rows[name]["combinations"]
         assert (listed["id"], listed["boxed_warning"], len(listed["substances"])) == ("L1", True, 2)
 
