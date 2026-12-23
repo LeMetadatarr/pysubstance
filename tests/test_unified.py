@@ -3,6 +3,7 @@ import json
 import time
 
 import pytest
+from harvestkit.manifest import why_partial
 
 from pysubstance import unified
 
@@ -525,11 +526,15 @@ def test_a_cut_harvest_is_used_and_marked(build, tmp_path, capsys, checkpoint):
     assert "chembl_drugs" not in build()["AAA"]["incomplete_sources"]
 
 
+#: The files that this package does not harvest.
+OPTIONAL = ("tripsit_drugs", "erowid_substances", "wiktionary_pronunciations", "cmu_pronunciations")
+
+
 def test_absent_harvests_are_named(build, tmp_path):
     row = build(chembl_drugs=[chembl("AAA")], openfda_labels=[label(), label("ZZZ")])["AAA"]
     manifest = json.loads((tmp_path / "out" / "unified_drugs.manifest.json").read_text())
     assert row["incomplete_sources"] == manifest["incomplete_sources"] == {
-        n: "absent" for n in unified.SOURCES if n not in ("chembl_drugs", "openfda_labels")}
+        n: "absent" for n in unified.SOURCES if n not in ("chembl_drugs", "openfda_labels", *OPTIONAL)}
     assert manifest["rows"] == 1
     assert (manifest["boxed_warning_labels_without_a_name"], manifest["boxed_warning_labels_of_no_row"]) == (1, 1)
 
@@ -870,3 +875,25 @@ def test_dutch_spelling_and_salts(build, substance, name):
     row = build(chembl_drugs=[chembl(name, atc_classifications=["N02BE01"])], cbg_drugs=[
         {"registratienummer": "7", "productnaam": "B", "atc": f"N02BE01 - {name}", "werkzamestoffen": substance}])[name]
     assert row["country_ids"] == {"NL": ["7"]}
+
+
+def test_harvestkit_sees_that_a_build_is_partial(build, tmp_path):
+    build(chembl_drugs=[chembl("AAA")])
+    out = tmp_path / "out"
+    assert "who_atc: not started" in why_partial("unified_drugs", out)
+    old, new = (out / f"unified_drugs{sep}manifest.json" for sep in "._")
+    assert old.read_text() == new.read_text()
+
+
+def test_a_build_without_the_files_of_other_packages_is_complete(build, tmp_path, capsys):
+    build(**{n: [] for n in unified.SOURCES if n not in (*OPTIONAL, "chembl_drugs")}, chembl_drugs=[chembl("AAA")])
+    manifest = json.loads((tmp_path / "out" / "unified_drugs_manifest.json").read_text())
+    assert (manifest["complete"], manifest["state"]) == (True, "complete")
+    assert manifest["missing_optional_sources"] == list(OPTIONAL)
+    assert why_partial("unified_drugs", tmp_path / "out") == ""
+    assert all(name in capsys.readouterr().out for name in OPTIONAL)
+
+
+def test_a_damaged_file_of_another_package_still_counts(build, tmp_path):
+    build(tripsit_drugs='{"name": "AAA"}\n{"na')
+    assert "tripsit_drugs: damaged" in why_partial("unified_drugs", tmp_path / "out")
