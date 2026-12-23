@@ -512,6 +512,7 @@ class _Warnings:
         self.doubtful: dict[int, dict] = {}  # id of an entry -> name on the label -> labels
         self.clear: set[int] = set()  # id of an entry with a certain label without a warning
         self.combined: set[int] = set()  # id of an entry in a combination with a warning
+        self.salts: dict[str, set] = {}  # "sodium", also a part of other names -> id of its rows
         self.entries = {id(e): e for e in canonical.values()}
         self.listed: dict[int, dict] = {}  # id of an entry -> name in a list of ingredients -> labels
         self.phrases: dict[str, dict] = {}  # first word -> words of a name -> id of its rows
@@ -520,8 +521,10 @@ class _Warnings:
         for names in ({k: [e] for k, e in canonical.items()}, shared, others):
             for name, entries in names.items():
                 words = tuple(_words(name))
-                if _base(name) or len(set(words) - _FORM_WORDS) > 1:  # "sodium" is a part of other names
+                if _base(name) or len(set(words) - _FORM_WORDS) > 1:
                     self.phrases.setdefault(words[0], {}).setdefault(words, set()).update(map(id, entries))
+                elif words and words[0] in _SALT_WORDS:
+                    self.salts.setdefault(words[0], set()).update(map(id, entries))
         self.joined: dict[str, tuple] = {}  # name -> its rows, because many labels have one name
         self.nameless = 0
         self.unknown = 0
@@ -579,6 +582,8 @@ class _Warnings:
                 if tuple(words[start:start + len(phrase)]) == phrase:
                     for entry in entries:
                         found.setdefault(entry, " ".join(phrase))
+        for word in self.salts.keys() & set(words):  # not false, but no conflict: it can be another substance
+            self.combined |= self.salts[word]
         for entry, name in found.items():
             labels = self.listed.setdefault(entry, {}).setdefault(name, [])
             if len(labels) < self.MAX_LABELS:
