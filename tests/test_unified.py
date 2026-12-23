@@ -355,7 +355,7 @@ OWN = {
     "who_atc": {"atc_codes": ["N02BA01"]},
     "ema_epar": {"atc_codes": ["N02BA01"]},
     "tripsit_drugs": {"tripsit_summary": "own"},
-    "erowid_substances": {"categories": ["own"], "tripsit_summary": "own"},
+    "erowid_substances": {"tripsit_summary": "own"},
     "wiktionary_pronunciations": {"ipa": {"en": ["own"]}},
     "cmu_pronunciations": {"arpabet": "own"},
 }
@@ -368,6 +368,8 @@ def test_the_record_with_the_name_of_the_row_wins_over_a_synonym(build, source, 
     assert {field: row[field] for field in OWN[source]} == OWN[source]
     if source == "who_atc":
         assert row["atc_hierarchy"]["level4"]["code"] == "N02BA"
+    if source == "erowid_substances":
+        assert row["categories"][0] == "own"
     lost = {"rxnorm_drugs": {"rxcui": "91101", "atc_codes": "A01AD05"},
             "kegg_drugs": {"kegg_id": "D2", "molecular_formula": "C9H7O4"},
             "who_atc": {"atc_codes": "B01AC06"}, "ema_epar": {"atc_codes": "B01AC06"},

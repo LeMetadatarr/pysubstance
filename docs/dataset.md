@@ -55,7 +55,7 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 | `molecular_formula` | string or null | Molecular formula from KEGG or ChEMBL. |
 | `smiles` | string or null | Canonical SMILES. |
 | `inchi` | string or null | Standard InChI. |
-| `synonyms` | list of strings | Substance synonyms. |
+| `synonyms` | list of strings | Substance synonyms. See [Find a substance](#find-a-substance). |
 | `brand_names` | list of strings | Brand names from national registries and FDA sources. |
 | `country_ids` | object | Mapping from country code to lists of local registration identifiers. |
 | `country_status` | object | Country code, then registration identifier, then the list of statuses that the registry gives. |
@@ -64,10 +64,24 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 | `arpabet` | string or null | ARPABET pronunciation when available. |
 | `categories` | list of strings | Psychoactive or therapeutic categories. |
 | `tripsit_summary` | string or null | Harm-reduction summary when available. |
-| `conflicts` | object | Field name to the list of values that the sources do not agree on. Each item has `source` and `value`. When two ChEMBL molecules have one name, the last one fills the row. |
+| `conflicts` | object | Field name to the list of values that the sources do not agree on. Each item has `source` and `value`. When two ChEMBL molecules have one name, the last one fills the row. A record with the name of the row wins over one that came through a synonym. |
 | `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). Empty when the build had every source. |
 
 A combination product gives no brand name, identifier or warning to its single substances. It stands in their `combinations`, and in a row of its own when a source has one for the combination, for example EMA.
+
+#### Find a substance
+
+A name can be a synonym of its row: vitamin D3 stands in the row CHOLECALCIFEROL, and acetylsalicylic acid in the row ASPIRIN. Search `inn` and `synonyms`, and ignore the case.
+
+```python
+import json
+
+def find(name, path="unified_drugs.jsonl"):
+    with open(path, encoding="utf-8") as rows:
+        for row in map(json.loads, rows):
+            if name.lower() in (n.lower() for n in [row["inn"], *row["synonyms"]]):
+                yield row
+```
 
 #### Boxed warnings
 

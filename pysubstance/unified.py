@@ -5,7 +5,8 @@ drug-related JSONL files of a harvest folder.
 
 An unknown value is null: ``withdrawn: null`` means that no source tells. When
 two sources differ, one value stays in the field and ``conflicts`` names
-each value with its source. For ``withdrawn`` and ``black_box_warning`` a
+each value with its source. A record with the name of the row wins over one that
+came through a synonym. For ``withdrawn`` and ``black_box_warning`` a
 warning wins over its absence, and false needs a source that states it.
 
 A product or a label with several substances stands in ``combinations`` of each
@@ -115,6 +116,7 @@ def _empty_entry(inn: str) -> dict:
         "tripsit_summary": None,
         "conflicts": {},
         "_origin": {},
+        "_synonym": set(),  # the fields that a record under a synonym filled
     }
 
 
@@ -135,34 +137,62 @@ def _conflict(entry: dict, field: str, value, source: str, **more):
         found.append(item)
 
 
-def _claim(entry: dict, field: str, value, source: str, fill: bool = True):
+def _is_own(entry: dict, name: str) -> bool:
+    """Whether ``name`` is the name of the row, not a synonym of it."""
+    return normalize(entry["inn"]) == normalize(name)
+
+
+def _claim(entry: dict, field: str, value, source: str, fill: bool = True, own: bool = True):
     """Set ``field`` when it is empty, and keep a different value visible.
 
-    With ``fill=False`` the value is of another record, so it only stays visible.
+    A value of a record with the name of the row (``own``) replaces one that came
+    through a synonym. With ``fill=False`` the value only stays visible.
     """
     if value is None or value == "":
         return
     held = entry[field]
     if held == value:
+        if own and fill:
+            entry["_synonym"].discard(field)
         return
     empty = held is None or held == ""
     if not empty:
         _conflict(entry, field, held, entry["_origin"][field])
     if not empty or not fill:
         _conflict(entry, field, value, source)
-    if (empty and fill) or (field in _WARNINGS and value is True):
+    if (fill and (empty or own and field in entry["_synonym"])) or (field in _WARNINGS and value is True):
         entry[field] = value
         entry["_origin"][field] = source
+        if own:
+            entry["_synonym"].discard(field)
+        else:
+            entry["_synonym"].add(field)
 
 
-def _claim_atc(entry: dict, codes, source: str):
-    """Set the ATC codes when there are none, and keep other codes visible."""
-    if not entry["atc_codes"]:
-        entry["atc_codes"] = list(codes)
+def _claim_atc(entry: dict, codes, source: str, own: bool = True, add: bool = False):
+    """Set the ATC codes when there are none, and keep other codes visible.
+
+    Codes under the name of the row replace those that came through a synonym.
+    With ``add``, codes that came in the same way are added.
+    """
+    if not codes:
         return
-    for code in codes:
-        if code not in entry["atc_codes"]:
-            _conflict(entry, "atc_codes", code, source)
+    held, by_synonym = entry["atc_codes"], "atc_codes" in entry["_synonym"]
+    if not held or own and by_synonym:
+        entry["atc_codes"] = list(codes)
+        for code in held:
+            _conflict(entry, "atc_codes", code, entry["_origin"]["atc_codes"])
+        entry["_origin"]["atc_codes"] = source
+        if own:
+            entry["_synonym"].discard("atc_codes")
+        else:
+            entry["_synonym"].add("atc_codes")
+    elif add and own != by_synonym:
+        held += [c for c in codes if c not in held]
+    else:
+        for code in codes:
+            if code not in held:
+                _conflict(entry, "atc_codes", code, source)
 
 
 def _index_alias(canonical: dict, shared: dict, entry: dict, alias: str, source: str, first_wins: bool = False):
@@ -490,8 +520,9 @@ def build(cache_dir: Path, output_dir: Path):
             e = canonical[key]
         else:
             e = canonical[key] = _empty_entry(name)
-        _claim(e, "rxcui", row.get("rxcui"), "rxnorm_drugs")
-        _claim_atc(e, row.get("atc_codes", []), "rxnorm_drugs")
+        own = _is_own(e, name)
+        _claim(e, "rxcui", row.get("rxcui"), "rxnorm_drugs", own=own)
+        _claim_atc(e, row.get("atc_codes"), "rxnorm_drugs", own=own)
 
     print(f"  After RxNorm: {len(set(id(v) for v in canonical.values())):,} unique entries")
 
@@ -514,15 +545,13 @@ def build(cache_dir: Path, output_dir: Path):
             "level4": {"code": row.get("level4_code"), "name": row.get("level4_name")},
         }
         if key not in canonical:
-            e = _empty_entry(name)
-            e["atc_codes"] = [atc_code]
-            canonical[key] = e
-        else:
-            e = canonical[key]
-            if atc_code not in e["atc_codes"]:
-                e["atc_codes"].append(atc_code)
-        if not e.get("atc_hierarchy"):
-            e["atc_hierarchy"] = hierarchy
+            canonical[key] = _empty_entry(name)
+        e = canonical[key]
+        own = _is_own(e, name)
+        _claim_atc(e, [atc_code], "who_atc", own=own, add=True)
+        # The hierarchy is that of the first code; the next codes give no conflict.
+        if not e["atc_hierarchy"] or own == ("atc_hierarchy" in e["_synonym"]):
+            _claim(e, "atc_hierarchy", hierarchy, "who_atc", own=own)
 
     print(f"  After WHO ATC: {len(set(id(v) for v in canonical.values())):,} unique entries")
 
@@ -531,14 +560,23 @@ def build(cache_dir: Path, output_dir: Path):
     # ------------------------------------------------------------------
     print("Step 4: Loading KEGG …")
     for row in load_jsonl("kegg_drugs", cache_dir, damaged):
-        names = row.get("names", [])
-        for name in names:
-            key = normalize(name)
-            if key in canonical:
-                e = canonical[key]
-                _claim(e, "kegg_id", row.get("kegg_id"), "kegg_drugs")
-                _claim(e, "molecular_formula", row.get("formula"), "kegg_drugs")
-                break
+        names = [n for n in row.get("names", []) if normalize(n) in canonical]
+        if not names:
+            continue
+        name = next((n for n in names if _is_own(canonical[normalize(n)], n)), names[0])
+        e = canonical[normalize(name)]
+        own, number, formula = _is_own(e, name), row.get("kegg_id") or None, row.get("formula")
+        before, earlier = e["kegg_id"], e["molecular_formula"]
+        _claim(e, "kegg_id", number, "kegg_drugs", own=own)
+        # The identifier and the formula are of one record.
+        if e["kegg_id"] != number:
+            _claim(e, "molecular_formula", formula, "kegg_drugs", fill=False)
+        elif before == number:
+            _claim(e, "molecular_formula", formula, "kegg_drugs", own=own)
+        else:
+            e["molecular_formula"] = None
+            _claim(e, "molecular_formula", formula, "kegg_drugs", own=own)
+            _claim(e, "molecular_formula", earlier, "kegg_drugs", fill=False)
 
     # ------------------------------------------------------------------
     # Step 5: EMA EPAR
@@ -558,7 +596,7 @@ def build(cache_dir: Path, output_dir: Path):
             canonical[key] = _empty_entry(inn)
         e = canonical[key]
         if row.get("atc_code"):
-            _claim_atc(e, [row["atc_code"]], "ema_epar")
+            _claim_atc(e, [row["atc_code"]], "ema_epar", own=_is_own(e, inn))
         _add_country_id(e, "EU", number, status)
 
     print(f"  After EMA EPAR: {len(set(id(v) for v in canonical.values())):,} unique entries")
@@ -717,12 +755,22 @@ def build(cache_dir: Path, output_dir: Path):
                 _index_alias(canonical, shared, e, alias, "tripsit_drugs", first_wins=True)
         else:
             e = canonical[key]
+        own = _is_own(e, name)
+        if own:
+            e["_synonym"].discard("categories")
+        elif not e["categories"]:
+            e["_synonym"].add("categories")
         e["categories"] += [c for c in row.get("categories", []) if c not in e["categories"]]
         props = row.get("properties") or {}
-        # The last summary of a name stays in the field.
-        earlier, e["tripsit_summary"] = e["tripsit_summary"], None
-        for summary in (props.get("summary") or row.get("summary"), earlier):
-            _claim(e, "tripsit_summary", summary, "tripsit_drugs")
+        summary, earlier = props.get("summary") or row.get("summary"), e["tripsit_summary"]
+        if not summary:
+            continue
+        # The last summary under the name of the row stays in the field.
+        last = own or not earlier or "tripsit_summary" in e["_synonym"]
+        if last:
+            e["tripsit_summary"] = None
+        _claim(e, "tripsit_summary", summary, "tripsit_drugs", fill=last, own=own)
+        _claim(e, "tripsit_summary", earlier, "tripsit_drugs", fill=False)
 
     for row in load_jsonl("erowid_substances", cache_dir, damaged):
         name = row.get("name") or ""
@@ -736,10 +784,15 @@ def build(cache_dir: Path, output_dir: Path):
                 _index_alias(canonical, shared, e, alias, "erowid_substances", first_wins=True)
         else:
             e = canonical[key]
-        if row.get("family") and not e["categories"]:
-            e["categories"] = [row["family"]]
-        if not e["tripsit_summary"] and row.get("description"):
-            e["tripsit_summary"] = row["description"]
+        own = _is_own(e, name)
+        if row.get("family") and (not e["categories"] or own and "categories" in e["_synonym"]):
+            e["categories"] = [row["family"], *(c for c in e["categories"] if c != row["family"])]
+            if own:
+                e["_synonym"].discard("categories")
+            else:
+                e["_synonym"].add("categories")
+        if not e["tripsit_summary"] or own and "tripsit_summary" in e["_synonym"]:
+            _claim(e, "tripsit_summary", row.get("description"), "erowid_substances", own=own)
 
     # ------------------------------------------------------------------
     # Step 8: Pronunciations
@@ -748,16 +801,28 @@ def build(cache_dir: Path, output_dir: Path):
     for row in load_jsonl("wiktionary_pronunciations", cache_dir, damaged):
         key = normalize(row.get("term", ""))
         if key in canonical:
-            lang = row.get("language") or "und"
-            ipa_list = row.get("ipa", [])
-            if ipa_list:
-                canonical[key].setdefault("ipa", {})[lang] = ipa_list
+            e, lang, ipa = canonical[key], row.get("language") or "und", row.get("ipa")
+            if not ipa:
+                continue
+            own, held, mark = _is_own(e, key), e["ipa"].get(lang), f"ipa {lang}"
+            lost = None
+            if held and not own and mark not in e["_synonym"]:
+                lost = ipa
+            else:
+                e["ipa"][lang] = ipa
+                if own and mark in e["_synonym"]:
+                    lost = held
+                    e["_synonym"].discard(mark)
+                elif not own:
+                    e["_synonym"].add(mark)
+            if lost and lost != e["ipa"][lang]:
+                _conflict(e, "ipa", lost, "wiktionary_pronunciations", language=lang)
 
     for row in load_jsonl("cmu_pronunciations", cache_dir, damaged):
         key = normalize(row.get("term", ""))
         if key in canonical:
-            if not canonical[key].get("arpabet"):
-                canonical[key]["arpabet"] = row.get("arpabet")
+            e = canonical[key]
+            _claim(e, "arpabet", row.get("arpabet"), "cmu_pronunciations", own=_is_own(e, key))
 
     # ------------------------------------------------------------------
     # Step 9: Deduplicate and write
@@ -767,7 +832,7 @@ def build(cache_dir: Path, output_dir: Path):
         incomplete.setdefault(name, "damaged")
     rows_out = list({id(e): e for e in canonical.values()}.values())
     for entry in rows_out:
-        del entry["_origin"]
+        del entry["_origin"], entry["_synonym"]
         entry["incomplete_sources"] = incomplete
         # A later source can confirm a code that was in doubt.
         codes = [c for c in entry["conflicts"].pop("atc_codes", []) if c["value"] not in entry["atc_codes"]]
