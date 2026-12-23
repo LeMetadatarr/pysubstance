@@ -526,10 +526,11 @@ def test_ansm_harvest_without_link_numbers(build, substances):
     assert (row["brand_names"], row["country_ids"]) == (["OXYCONTIN"], {"FR": ["7"]})
 
 
-def test_dutch_combination_joins_the_row_of_its_atc_code_only(build):
+@pytest.mark.parametrize("atc", ["N02AA55", "N02AA55 - Oxycodone and naloxone"])
+def test_dutch_combination_joins_the_row_of_its_atc_code_only(build, atc):
     rows = build(chembl_drugs=[chembl("OXYCODONE", atc_classifications=["N02AA55"])],
                  who_atc=[{"atc_code": "N02AA55", "name": "oxycodone and naloxone"}],
-                 cbg_drugs=[{**PRODUCTS["cbg_drugs"], "atc": "N02AA55"}])
+                 cbg_drugs=[{**PRODUCTS["cbg_drugs"], "atc": atc}])
     assert (rows["OXYCODONE"]["brand_names"], rows["oxycodone and naloxone"]["brand_names"]) == ([], ["B"])
 
 
@@ -560,9 +561,123 @@ def test_swiss_product_joins_by_its_atc_code(build):
     assert row["country_ids"] == {"CH": ["7"]}
 
 
-@pytest.mark.xfail(strict=True, reason="issue 13: the Dutch field is a code and a name")
-def test_dutch_product_joins_by_its_atc_code(build):
-    row = build(chembl_drugs=[chembl("PEMETREXED", atc_classifications=["L01BA04"])], cbg_drugs=[
-        {"registratienummer": "7", "productnaam": "B", "atc": "L01BA04 - Pemetrexed",
-         "werkzamestoffen": "PEMETREXED DINATRIUM 2,5-WATER"}])["PEMETREXED"]
+#: Substance names, ATC fields and ChEMBL codes of real records.
+@pytest.mark.parametrize("substance, atc, molecules, joined", [
+    ("PEMETREXED DINATRIUM 2,5-WATER", "L01BA04 - Pemetrexed", {"PEMETREXED": ["L01BA04"]}, "PEMETREXED"),
+    ("METHOTREXAAT DINATRIUM", "L01BA01 - Methotrexate#L04AX03 - Methotrexate",
+     {"METHOTREXATE": ["L01BA01", "L04AX03"]}, "METHOTREXATE"),
+    ("FLUDARABINEFOSFAAT", "L01BB05 - Fludarabine", {"FLUDARABINE PHOSPHATE": ["L01BB05"]}, "FLUDARABINE PHOSPHATE"),
+    # Two substances share the code: only the one that the registry names gets the product.
+    ("ACETYLSALICYLZUUR", "B01AC06 - Acetylsalicylic Acid",
+     {"ACETYLSALICYLIC ACID": ["B01AC06"], "ASPIRIN DL-LYSINE": ["B01AC06"]}, "ACETYLSALICYLIC ACID"),
+    ("X", "B01AC06", {"ASPIRIN": ["B01AC06"], "ASPIRIN DL-LYSINE": ["B01AC06"]}, None),
+    ("PARACETAMOLUM", "N02BE01", {"PARACETAMOL": ["N02BE01"]}, "PARACETAMOL"),
+    # The code is of a group, and ChEMBL has it at one member.
+    ("EPOËTINE ALFA", "B03XA01 - Erythropoietin", {"EPOETIN BETA": ["B03XA01"]}, None),
+    # The registry has no code for the substance and uses that of a relative.
+    ("DIAMORFINE", "N02AA01 - Morphine", {"MORPHINE": ["N02AA01"]}, None),
+    ("FOSAPREPITANTDIMEGLUMINE", "A04AD12 - Aprepitant", {"APREPITANT": ["A04AD12"]}, None),
+    ("OPICAPON", "N07BA04 - Cytisinicline", {"CYTISINICLINE": ["N07BA04"]}, None),
+    # Dutch and English spelling.
+    ("MORFINESULFAAT 5-WATER", "N02AA01 - Morphine", {"MORPHINE": ["N02AA01"]}, "MORPHINE"),
+    ("FENYTOÏNE NATRIUM", "N03AB02 - Phenytoin", {"PHENYTOIN": ["N03AB02"]}, "PHENYTOIN"),
+    ("NATRIUMIBANDRONAAT 1-WATER", "M05BA06 - Ibandronic Acid", {"IBANDRONIC ACID": ["M05BA06"]}, "IBANDRONIC ACID"),
+    ("BROOMHEXINEHYDROCHLORIDE", "R05CB02 - Bromhexine", {"BROMHEXINE": ["R05CB02"]}, "BROMHEXINE"),
+    # The second code is not that of the substance.
+    ("PREDNISOLON", "H02AB06 - Prednisolone#S01BA03 - Cortisone",
+     {"PREDNISOLONE": ["H02AB06"], "CORTISONE": ["S01BA03"]}, "PREDNISOLONE"),
+    # The row of the salt itself comes first, with or without the code.
+    ("HYDROCORTISONBUTYRAAT", "D07AA02 - Hydrocortisone#D07AB02 - Hydrocortisone Butyrate",
+     {"HYDROCORTISONE": ["D07AA02"], "HYDROCORTISONE BUTYRATE": ["D07AB02"]}, "HYDROCORTISONE BUTYRATE"),
+    ("AMLODIPINEBESILAAT", "C08CA01 - Amlodipine", {"AMLODIPINE": ["C08CA01"], "AMLODIPINE BESYLATE": []},
+     "AMLODIPINE BESYLATE"),
+    ("MYCOFENOLAATMOFETIL", "L04AA06 - Mycophenolic Acid",
+     {"MYCOPHENOLIC ACID": ["L04AA06"], "MYCOPHENOLATE MOFETIL": []}, "MYCOPHENOLATE MOFETIL"),
+    ("DIAMORFINE", "N02AA01 - Morphine", {"MORPHINE": ["N02AA01"], "DIAMORPHINE": []}, "DIAMORPHINE"),
+    ("MYCOFENOLAATMOFETIL", "L04AA06 - Mycophenolic Acid", {"MYCOPHENOLIC ACID": ["L04AA06"]}, None),
+    ("MYCOFENOLAAT NATRIUM", "L04AA06 - Mycophenolic Acid", {"MYCOPHENOLIC ACID": ["L04AA06"]}, "MYCOPHENOLIC ACID"),
+    ("ALMOTRIPTANMALEAAT", "N02CC05 - Almotriptan", {"ALMOTRIPTAN": ["N02CC05"], "ALMOTRIPTAN MALATE": []},
+     "ALMOTRIPTAN"),
+    ("ALMOTRIPTANMALAAT", "N02CC05 - Almotriptan", {"ALMOTRIPTAN": ["N02CC05"], "ALMOTRIPTAN MALATE": []},
+     "ALMOTRIPTAN MALATE"),
+    ("SUNITINIBMALEAAT", "L01EX01 - Sunitinib", {"SUNITINIB MALATE": ["L01EX01"]}, None),
+    # Each salt of the row is one of the product.
+    ("HYDROCORTISONNATRIUMSUCCINAAT", "H02AB09 - Hydrocortisone", {"HYDROCORTISONE SODIUM PHOSPHATE": ["H02AB09"]},
+     None),
+    ("PREDNISOLONNATRIUMSUCCINAAT", "H02AB06 - Prednisolone", {"PREDNISOLONE SODIUM PHOSPHATE": ["H02AB06"]}, None),
+    ("PREDNISOLONNATRIUMFOSFAAT", "H02AB06 - Prednisolone", {"PREDNISOLONE SODIUM PHOSPHATE": ["H02AB06"]},
+     "PREDNISOLONE SODIUM PHOSPHATE"),
+    # Some lines of a combination product have one of its substances only.
+    ("MOMETASONFUROAAT", "R03AK14 - Indacaterol and mometasone", {"MOMETASONE FUROATE": ["R03AK14"]}, None),
+    # A salt in the ATC name, or in the name of the row, is that of the product.
+    ("HISTAMINEDIHYDROCHLORIDE", "V04CG03 - Histamine Phosphate", {"HISTAMINE PHOSPHATE": ["V04CG03"]}, None),
+    ("PROTAMINEHYDROCHLORIDE", "V03AB14 - Protamine", {"PROTAMINE SULFATE": ["V03AB14"]}, None),
+    ("LEVOTHYROXINENATRIUM X-WATER", "H03AA01 - Levothyroxine Sodium", {"LEVOTHYROXINE SODIUM": ["H03AA01"]},
+     "LEVOTHYROXINE SODIUM"),
+    ("CALCIUMFOLINAAT 5-WATER", "V03AF03 - Calcium Folinate", {"LEUCOVORIN CALCIUM": ["V03AF03"]}, None),
+    ("CALCIUMFOLINAAT 5-WATER", "V03AF03 - Calcium Folinate", {"CALCIUM FOLINATE": ["V03AF03"]}, "CALCIUM FOLINATE"),
+    ("KALIUMCHLORIDE (E 508)", "A12BA01 - Potassium Chloride", {"POTASSIUM CHLORIDE": ["A12BA01"]},
+     "POTASSIUM CHLORIDE"),
+    # Two rows fit, or the row with the name does not have the code.
+    ("PREDNISOLONPIVALAAT", "H02AB06 - Prednisolone#S01BA04 - Prednisolone Pivalate",
+     {"PREDNISOLONE": ["H02AB06"], "PREDNISOLONE PIVALATE, DRIED": ["S01BA04"]}, "PREDNISOLONE"),
+    ("TEPOTINIBHYDROCHLORIDE 1-WATER", "L01EP02 - Tepotinib", {"TEPOTINIB": ["L01EX21"]}, None),
+    # The substance has a row, so the code does not count.
+    ("AMISULPRIDE", "N05AL01 - Sulpiride", {"AMISULPRIDE": ["N05AL05"], "SULPIRIDE": ["N05AL01"]}, "AMISULPRIDE"),
+    ("X", "", {"AAA": []}, None),
+])
+def test_dutch_product_joins_by_its_atc_code(build, substance, atc, molecules, joined):
+    rows = build(chembl_drugs=[chembl(n, i, atc_classifications=c) for i, (n, c) in enumerate(molecules.items())],
+                 cbg_drugs=[{"registratienummer": "7", "productnaam": "B", "atc": atc, "werkzamestoffen": substance}])
+    assert {n: r["country_ids"] for n, r in rows.items()} == {n: {"NL": ["7"]} if n == joined else {} for n in rows}
+
+
+def test_dutch_product_of_one_substance_joins_no_combination(build):
+    atc = "S02CA04 - Triamcinolone And Antiinfectives#D07AB09 - Triamcinolone"
+    rows = build(chembl_drugs=[chembl("TRIAMCINOLONE", atc_classifications=["D07AB09"])],
+                 who_atc=[{"atc_code": "S02CA04", "name": "triamcinolone and antiinfectives"}],
+                 cbg_drugs=[{"registratienummer": "7", "productnaam": "B", "atc": atc,
+                             "werkzamestoffen": "TRIAMCINOLONACETONIDE"}])
+    assert (rows["TRIAMCINOLONE"]["country_ids"], rows["triamcinolone and antiinfectives"]["country_ids"]) == (
+        {"NL": ["7"]}, {})
+
+
+#: A substance and the ATC name of a relative. The live list has few of these pairs, but a wrong code would give them.
+@pytest.mark.parametrize("substance, name", [
+    ("INTERFERON BETA-1B", "Interferon beta-1a"), ("INTERFERON BETA-1A", "Interferon beta-1b"),
+    ("INTERFERON ALFA-2B", "Interferon alfa-2a"), ("PEGINTERFERON ALFA-2A", "Interferon alfa-2a"),
+    ("VITAMINE B12", "Vitamin B1"), ("FACTOR VIII", "Factor VII"), ("FACTOR VIIA", "Factor VII"),
+    ("TRASTUZUMAB EMTANSINE", "Trastuzumab"), ("TRASTUZUMAB DERUXTECAN", "Trastuzumab"),
+    ("INSULINE GLARGINE", "Insulin"), ("INSULINE ISOFAAN, HUMAAN", "Insulin (Human)"),
+    ("KALIUMFLUORIDE", "Sodium Fluoride"), ("KALIUMCHLORIDE", "Sodium Chloride"),
+    ("MAGNESIUMCITRAAT", "Potassium Citrate"), ("BEVACIZUMAB BETA", "Bevacizumab"),
+    ("EPOETINE ALFA", "Epoetin beta"), ("CEFALEXINE", "Cefaloridine"), ("PREDNISOLON", "Prednisone"),
+    ("PREDNISON", "Prednisolone"), ("METHYLPREDNISOLON", "Prednisolone"), ("ESTRIOL", "Estradiol"),
+    ("ETHINYLESTRADIOL", "Estradiol"), ("HYDROCHLOORTHIAZIDE", "Chlorothiazide"), ("THIAMFENICOL", "Thiamine"),
+    ("LEVOCETIRIZINE", "Cetirizine"), ("ESOMEPRAZOL", "Omeprazole"), ("DEXIBUPROFEN", "Ibuprofen"),
+    ("TENOFOVIRALAFENAMIDE", "Tenofovir disoproxil"), ("DIHYDROCODEINE", "Codeine"),
+    ("ETOFYLLINE", "Theophylline"), ("THEOFYLLINE", "Etofylline"), ("CYSTAMINE", "Cysteamine"),
+    ("CYSTEINE", "Cystine"), ("COLCHICEINE", "Colchicine"), ("ZORUBICINE", "Esorubicin"), ("VITAMINE E", "Vitamin"),
+    ("CALCIUMLEVOFOLINAAT", "Calcium folinate"), ("HYDROXYCHLOROQUINE", "Chloroquine"),
+])
+def test_dutch_product_does_not_join_a_relative_by_a_wrong_code(build, substance, name):
+    row = build(chembl_drugs=[chembl(name, atc_classifications=["N02BE01"])], cbg_drugs=[
+        {"registratienummer": "7", "productnaam": "B", "atc": f"N02BE01 - {name}", "werkzamestoffen": substance}])[name]
+    assert row["country_ids"] == {}
+
+
+@pytest.mark.parametrize("substance, name", [
+    ("INTERFERON BETA-1A", "Interferon beta-1a"), ("VITAMINE B12", "Vitamin B12"), ("FACTOR VIII", "Factor VIII"),
+    ("ESTRADIOLVALERAAT", "Estradiol"), ("CABOZANTINIB (S)-MALAAT", "Cabozantinib"),
+    ("TAPENTADOL 0,5-FOSFAAT", "Tapentadol"), ("PEMETREXEDDINATRIUM", "Pemetrexed"),
+    ("CINACALCETHYDROCHLORIDE", "Cinacalcet"), ("MIDAZOLAMMALEAAT", "Midazolam"), ("KALIUMJODIDE", "Potassium Iodide"),
+    ("RIVASTIGMINEWATERSTOFTARTRAAT", "Rivastigmine"), ("TRANEXAMINEZUUR", "Tranexamic acid"),
+    ("THEOFYLLINE", "Theophylline"), ("ACETYLCYSTEÏNE", "Acetylcysteine"), ("AMLODIPINEBESILAAT", "Amlodipine"),
+    ("COLECALCIFEROL", "Cholecalciferol"), ("METHYLFENIDAATHYDROCHLORIDE", "Methylphenidate"),
+    ("PROPYLEENGLYCOL", "Propylene glycol"), ("CHLOORHEXIDINEDIGLUCONAAT", "Chlorhexidine"),
+    ("FOLIUMZUUR", "Folic acid"), ("ISOSORBIDEDINITRAAT", "Isosorbide Dinitrate"), ("MACROGOL 4000", "Macrogol"),
+])
+def test_dutch_spelling_and_salts(build, substance, name):
+    row = build(chembl_drugs=[chembl(name, atc_classifications=["N02BE01"])], cbg_drugs=[
+        {"registratienummer": "7", "productnaam": "B", "atc": f"N02BE01 - {name}", "werkzamestoffen": substance}])[name]
     assert row["country_ids"] == {"NL": ["7"]}
