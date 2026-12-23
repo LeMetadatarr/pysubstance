@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Mapping, Sequence, Union
 
@@ -152,7 +153,7 @@ def _is_whole_zip(path: Path) -> bool:
     try:
         with zipfile.ZipFile(path) as zf:
             return zf.testzip() is None
-    except (zipfile.BadZipFile, EOFError, OSError):
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, NotImplementedError):
         return False
 
 

@@ -172,9 +172,10 @@ class HealthCanadaDrugsSource(Source):
             companies = _read_table(zf, "comp.txt", _COMPANY_COLS, _COMPANY_FORMS)
             statuses = _read_table(zf, "status.txt", _STATUS_COLS, _STATUS_FORMS)
         need_share(self.name, drugs, lambda r: _CLASSES[r["class"]] == r["class_f"], 1, "one class in two languages")
-        for english in ("strength_unit", "dosage_unit"):
-            need_share(self.name, ingredients, lambda r: bool(r[english]) == bool(r[english + "_f"]), 0.95,
-                       f"{english} in two languages")
+        need_share(self.name, ingredients, lambda r: r["strength_unit"] == r["strength_unit_f"], 0.8,
+                   "one strength unit in two languages")
+        need_share(self.name, ingredients, lambda r: bool(r["dosage_unit"]) == bool(r["dosage_unit_f"]), 0.95,
+                   "a dosage unit in two languages")
 
         ing_index: Dict[str, List[dict]] = defaultdict(list)
         for row in ingredients:
@@ -185,6 +186,8 @@ class HealthCanadaDrugsSource(Source):
                 "strength_unit": row["strength_unit"],
                 "dosage_form": row["dosage_unit"],
             })
+        need_share(self.name, drugs, lambda r: int(r["number_of_ais"]) == len(ing_index[r["drug_code"]]), 0.99,
+                   "as many ingredients as they announce")
         owner = {r["drug_code"]: r["company_name"] for r in companies if r["company_type"] == "DIN OWNER"}
         status = {r["drug_code"]: r["status"] for r in statuses if r["current_status_flag"] == "Y"}
         for what, index in (("DIN owner", owner), ("current status", status)):

@@ -89,10 +89,10 @@ class PubChemCompoundsSource(PaginatedJSONSource):
     def _fetch_properties(self, cids: List[int]) -> dict:
         cid_str = ",".join(map(str, cids))
         data = self._get(f"{PUG}/compound/cid/{cid_str}/property/{_PROPERTIES}/JSON")
-        props = {str(p["CID"]): p
-                 for p in need_list(self.name, data, "PropertyTable.Properties")}
-        for record in props.values():
+        records = need_list(self.name, data, "PropertyTable.Properties")
+        for record in records:
             need_keys(self.name, record, _KEYS)
+        props = {str(p["CID"]): p for p in records}
         missing = [c for c in cids if str(c) not in props]
         if missing:
             raise ValueError(f"[{self.name}] no properties for {len(missing)} compounds: {missing[:10]}")
@@ -105,8 +105,10 @@ class PubChemCompoundsSource(PaginatedJSONSource):
         if r.status_code == 404 and deep_get(r.json(), "Fault.Code") == "PUGREST.NotFound":
             return {}  # none of these compounds has a synonym
         r.raise_for_status()
-        return {str(item["CID"]): item.get("Synonym", [])[:20]
-                for item in need_list(self.name, r.json(), "InformationList.Information")}
+        items = need_list(self.name, r.json(), "InformationList.Information")
+        for item in items:
+            need_keys(self.name, item, ["CID"])
+        return {str(item["CID"]): item.get("Synonym", [])[:20] for item in items}
 
     def map_row(self, cid: int, props: dict, syns: List[str]) -> Dict[str, Any]:
         return {
