@@ -999,7 +999,7 @@ def test_a_killed_build_leaves_no_complete_manifest_beside_new_rows(build, tmp_p
         assert why_partial("unified_drugs", out)
 
 
-TWO_ROWS = {"who_atc": PRODUCTS["who_atc"], "openfda_labels": label("AAA", **PLAIN)}
+TWO_ROWS = {"who_atc": PRODUCTS["who_atc"][0], "openfda_labels": label("AAA", **PLAIN)}
 
 
 @pytest.mark.parametrize("left", [0, 1], ids=["emptied", "cut"])

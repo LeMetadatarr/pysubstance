@@ -66,7 +66,7 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 | `categories` | list of strings | Psychoactive or therapeutic categories. |
 | `tripsit_summary` | string or null | Harm-reduction summary when available. |
 | `conflicts` | object | Field name to the list of values that the sources do not agree on. Each item has `source` and `value`. When two ChEMBL molecules have one name, the last one fills the row. A record with the name of the row wins over one that came through a synonym. |
-| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end, lost rows, or the file has fewer bytes than its checkpoint records), `no_checkpoint` (no checkpoint beside the file, so it may hold only a part), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). An absent file of `tripsit_drugs`, `erowid_substances`, `wiktionary_pronunciations` or `cmu_pronunciations` is not named: this package does not harvest them. Empty when the build had every other source. |
+| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end, lost rows, or the file has fewer bytes than its checkpoint records), `no_checkpoint` (no checkpoint of this dataset beside the file, so it may hold only a part), `old_checkpoint` (the checkpoint records no size, so the file is not known to be whole), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). An absent file of `tripsit_drugs`, `erowid_substances`, `wiktionary_pronunciations` or `cmu_pronunciations` is not named: this package does not harvest them. Empty when the build had every other source. |
 
 A combination product gives no brand name, identifier or warning to its single substances. It stands in their `combinations`, and in a row of its own when a source has one for the combination, for example EMA.
 
@@ -127,7 +127,7 @@ pysubstance-harvest openfda_labels --output ~/.cache/metadatarr/scrapers/
 python -m pysubstance.unified --output ~/.cache/metadatarr/scrapers/
 ```
 
-A harvest is whole when its checkpoint is at its end, records no loss, and records no more bytes than the file has. A file that you place by hand without a checkpoint is joined, but the build is partial. A file of the four other packages needs no checkpoint. Before you publish a folder that an older version built, build it again.
+A harvest is whole when its checkpoint is of this dataset, is at its end, records no loss, and records the size of the file, no more bytes than the file has. A file that you place by hand without a checkpoint is joined, but the build is partial. A file of the four other packages needs no checkpoint. Before you publish a folder that an older version built, build it again. harvestkit 0.1.3a1 and older record no size and can skip a letter that failed: a new build of such a folder is not enough, harvest it again with `--refresh`. Until then the build is partial, and `black_box_warning` is never `false` when the labels harvest is such a one.
 
 `--input` names the folder of the harvested files. The default is `~/.cache/metadatarr/scrapers/`, also when `--output` names another folder. A harvest that did not reach its end is used as it is, with a warning, and the rows and the manifest name it.
 

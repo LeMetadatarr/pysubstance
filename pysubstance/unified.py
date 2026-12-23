@@ -45,20 +45,28 @@ def normalize(s: str) -> str:
 def _fault(name: str, cache_dir: Path) -> Optional[str]:
     """Why the file of harvest ``name`` is not known to be whole, or None.
 
-    The checkpoint must be at its end, record no loss, and record no more bytes
-    than the file has. A file of :data:`OPTIONAL_SOURCES` may have none.
+    The checkpoint must be of this dataset, be at its end, record no loss, and
+    record the size of the file, no more bytes than the file has. A file of
+    :data:`OPTIONAL_SOURCES` may have no checkpoint.
     """
     path = cache_dir / f"{name}_checkpoint.json"
     if not path.exists():
         return None if name in OPTIONAL_SOURCES else "no_checkpoint"
     try:
         checkpoint = json.loads(path.read_text(encoding="utf-8"))
-        whole = (checkpoint.get("cursor", 0) is None
-                 and not checkpoint.keys() & {"failed", "lost", "cut"}
-                 and (cache_dir / f"{name}.jsonl").stat().st_size >= checkpoint.get("size", 0))
+        if checkpoint.get("dataset", name) != name:
+            return "no_checkpoint"
+        if checkpoint.get("cursor", 0) is not None:
+            return "cut"
+        if "failed" in checkpoint:
+            return "failed"
+        if checkpoint.keys() & {"lost", "cut"}:
+            return "lost"
+        if "size" not in checkpoint:  # harvestkit up to 0.1.3a1
+            return "old_checkpoint"
+        return None if (cache_dir / f"{name}.jsonl").stat().st_size >= checkpoint["size"] else "cut"
     except (ValueError, AttributeError, TypeError):  # not the JSON of a checkpoint
         return "cut"
-    return None if whole else "cut"
 
 
 def load_jsonl(name: str, cache_dir: Path, damaged: Optional[dict] = None):
@@ -663,7 +671,8 @@ OPTIONAL_SOURCES = ("tripsit_drugs", "erowid_substances", "wiktionary_pronunciat
 
 #: Why a source is incomplete, in the words of the manifests of harvestkit.
 _REASONS = {"absent": "not started", "cut": "stopped", "damaged": "damaged",
-            "no_checkpoint": "no checkpoint"}
+            "no_checkpoint": "no checkpoint", "old_checkpoint": "old checkpoint",
+            "failed": "failed items", "lost": "lost rows"}
 
 
 def _write(path: Path, text_lines):
@@ -693,6 +702,7 @@ def build(cache_dir: Path, output_dir: Path):
     name it.
     """
     incomplete = {}
+    losses = {}  # source → "failed" or "lost"; the rows say "cut" for both
     missing_optional = []
     for name in SOURCES:
         if not (cache_dir / f"{name}.jsonl").exists():
@@ -703,6 +713,8 @@ def build(cache_dir: Path, output_dir: Path):
                 incomplete[name] = "absent"
         elif fault := _fault(name, cache_dir):
             incomplete[name] = fault
+            if fault in ("failed", "lost"):
+                incomplete[name], losses[name] = "cut", fault
             print(f"  [WARN] {name}: " + ("no checkpoint, so the file may hold only a part"
                                         if fault == "no_checkpoint" else
                                         "the harvest did not reach its end or lost rows, only a part is used"), file=sys.stderr)
@@ -1095,7 +1107,7 @@ def build(cache_dir: Path, output_dir: Path):
         # The form that harvestkit.publish reads.
         "dataset": "unified_drugs",
         "state": "partial" if incomplete else "complete",
-        "sources": {name: {"state": "partial", "reason": _REASONS[incomplete[name]]}
+        "sources": {name: {"state": "partial", "reason": _REASONS[losses.get(name, incomplete[name])]}
                     if name in incomplete else {"state": "complete"}
                     for name in SOURCES if name not in missing_optional},
         "damaged_lines": damaged,
