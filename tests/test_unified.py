@@ -270,3 +270,11 @@ def test_swiss_product_joins_by_its_atc_code(build):
     row = build(chembl_drugs=[chembl("AAA", atc_classifications=["N02BE01"])], swissmedic_drugs=[
         {"zulassungsnummer": "7", "bezeichnung": "B", "heilmittelcode": "Synthetikum", "atc_code": "N02BE01"}])["AAA"]
     assert row["country_ids"] == {"CH": ["7"]}
+
+
+@pytest.mark.xfail(strict=True, reason="issue 13: the Dutch field is a code and a name")
+def test_dutch_product_joins_by_its_atc_code(build):
+    row = build(chembl_drugs=[chembl("PEMETREXED", atc_classifications=["L01BA04"])], cbg_drugs=[
+        {"registratienummer": "7", "productnaam": "B", "atc": "L01BA04 - Pemetrexed",
+         "werkzamestoffen": "PEMETREXED DINATRIUM 2,5-WATER"}])["PEMETREXED"]
+    assert row["country_ids"] == {"NL": ["7"]}
