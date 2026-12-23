@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.9a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.9a1) (2026-12-23)
+
+[Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.8a1...0.1.9a1)
+
+**Merged pull requests:**
+
+- fix: stop at a cut list, and fetch a bulk file at each harvest [\#17](https://github.com/LeMetadatarr/pysubstance/pull/17) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.8a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.8a1) (2026-12-23)
 
 [Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.7a1...0.1.8a1)
