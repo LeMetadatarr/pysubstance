@@ -70,7 +70,11 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 
 A combination product gives no brand name, identifier or warning to its single substances. It stands in their `combinations`, and in a row of its own when a source has one for the combination, for example EMA.
 
-A Dutch product (`cbg_drugs`) joins on its substance name first. The names are Dutch, so many have no row. These products join on the ATC field, which has a code and an English name. The row must have both, and the English name must be that of the Dutch substance. So a product of diamorfine with `N02AA01 - Morphine` does not join MORPHINE, and an epoetin with `B03XA01 - Erythropoietin` does not join EPOETIN BETA. A product that fails one of these checks joins no row.
+A Dutch product (`cbg_drugs`) joins on its substance name first, then on the same name in one spelling for Dutch and English. Only a spelling that one row has counts. So AMLODIPINEBESILAAT joins amlodipine besylate when that row exists.
+
+Other products join on the ATC field, which has a code and an English name. The row must have both, and the English name must be that of the Dutch substance. So an epoetin with `B03XA01 - Erythropoietin` does not join EPOETIN BETA.
+
+The salt rule of this step: a salt without a row of its own joins its parent substance, a salt in the ATC name must also stand in the Dutch name, and a product never joins the row of another salt. So a product of hydrocortisone sodium succinate does not join HYDROCORTISONE SODIUM PHOSPHATE. MYCOFENOLAATMOFETIL is not a salt of mycophenolic acid, so it does not join that row. A product that fails one of these checks joins no row.
 
 A Swiss product (`swissmedic_drugs`) joins on its ATC code. The row must have the code, and a name of the row must be that of the substance, which the list gives in Latin. A harvest without the fields `atc_code` and `wirkstoffe` joins no product: harvest `swissmedic_drugs` again.
 
