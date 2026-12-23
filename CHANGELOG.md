@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.12a2](https://github.com/LeMetadatarr/pysubstance/tree/0.1.12a2) (2026-12-23)
+
+[Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.12a1...0.1.12a2)
+
+**Merged pull requests:**
+
+- docs: add /docs with harvest, source and unified dataset pages [\#25](https://github.com/LeMetadatarr/pysubstance/pull/25) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.12a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.12a1) (2026-12-23)
 
 [Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.11a1...0.1.12a1)
