@@ -180,6 +180,8 @@ class KeggDrugsSource(Source):
             if len(parts) == 2:
                 entries.append((parts[0].strip(), parts[1].strip()))
         need_rows(self.name, entries, "drug list")
+        if len(entries) < count:  # KEGG can remove an entry between the two requests
+            count = self._count()
         if len(entries) < count:
             raise ValueError(f"[{self.name}] the drug list is cut: {len(entries)} of {count} entries")
         return entries

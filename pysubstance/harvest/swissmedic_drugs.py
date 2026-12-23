@@ -21,12 +21,12 @@ Run it::
 from __future__ import annotations
 
 import re
-from typing import Any, List
+from typing import Any, BinaryIO, List
 from urllib.parse import urljoin
 
 from harvestkit.engine import Source, _HttpMixin, Page, register, run_cli
 
-from pysubstance.harvest._checks import cell, fresh_zip, need_rows, read_table
+from pysubstance.harvest._checks import cell, need_rows, read_table, read_zip
 
 LISTS_PAGE = (
     "https://www.swissmedic.ch/de/therapeutic-products-lists-data/"
@@ -69,6 +69,14 @@ def _parse_workbook(ws) -> List[dict]:
             if row["bezeichnung"]]
 
 
+def _read_file(file: BinaryIO) -> List[dict]:
+    import openpyxl
+
+    rows = _parse_workbook(openpyxl.load_workbook(file, read_only=True, data_only=True).active)
+    need_rows("swissmedic_drugs", rows)
+    return rows
+
+
 @register
 class SwissmedicDrugsSource(_HttpMixin, Source):
     name = "swissmedic_drugs"
@@ -92,7 +100,6 @@ class SwissmedicDrugsSource(_HttpMixin, Source):
 
     def fetch(self, cursor: int) -> Page:
         import urllib3
-        import openpyxl
 
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -110,14 +117,7 @@ class SwissmedicDrugsSource(_HttpMixin, Source):
             r.raise_for_status()
             return r.content
 
-        cache_xlsx = fresh_zip(self.name, output_dir / "_swissmedic_drugs.xlsx", download)
-        wb = openpyxl.load_workbook(cache_xlsx, read_only=True, data_only=True)
-        ws = wb.active
-        rows = _parse_workbook(ws)
-        wb.close()
-
-        need_rows(self.name, rows)
-        return rows, None
+        return read_zip(self.name, output_dir / "_swissmedic_drugs.xlsx", download, _read_file), None
 
 
 if __name__ == "__main__":

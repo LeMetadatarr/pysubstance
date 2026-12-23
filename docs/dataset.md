@@ -119,7 +119,13 @@ python -m pysubstance.unified --output ~/.cache/metadatarr/scrapers/
 
 The individual harvests are resumable. You can stop any harvester with Ctrl-C and rerun the same command to continue from the last checkpoint. To harvest again, delete the files that the harvester names.
 
-`fda_ndc`, `health_canada_drugs`, `pharmac_drugs` and `swissmedic_drugs` read one ZIP or workbook, and keep it in the output folder. Each new harvest downloads it again. When the site does not give it, the file in the folder is used, and a warning tells its date. So you can also place the file there by hand.
+`fda_ndc`, `health_canada_drugs`, `pharmac_drugs` and `swissmedic_drugs` read one ZIP or workbook, and save it in the output folder. Each new harvest downloads it again. The new file takes the place of the saved one only after it was read, and the saved one stays as `<name>.old` (one copy). When the site gives no file that can be read, the saved one is used, and a warning tells its date. The manifest says `complete` then too, so read the log. You can also place the file there by hand.
+
+To read the saved file without a request, set `PYSUBSTANCE_USE_SAVED=1`. The same warning tells its date.
+
+A harvest with `--refresh` (harvestkit 0.3) uses the saved file of the output folder in the same way.
+
+Health Canada has two more addresses for its file. A file from one of these does not replace a saved file with a later `last_update_date`.
 
 ## Worth publishing on Hugging Face?
 
