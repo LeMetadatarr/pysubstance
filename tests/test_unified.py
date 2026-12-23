@@ -556,7 +556,8 @@ def test_joining_long_label_names_is_fast():
 
 def test_swiss_product_joins_by_its_atc_code(build):
     row = build(chembl_drugs=[chembl("AAA", atc_classifications=["N02BE01"])], swissmedic_drugs=[
-        {"zulassungsnummer": "7", "bezeichnung": "B", "heilmittelcode": "Synthetikum", "atc_code": "N02BE01"}])["AAA"]
+        {"zulassungsnummer": "7", "bezeichnung": "B", "heilmittelcode": "Synthetikum", "atc_code": "N02BE01",
+         "wirkstoffe": "aaa"}])["AAA"]
     assert row["country_ids"] == {"CH": ["7"]}
 
 
@@ -595,6 +596,10 @@ def test_swiss_product_joins_by_its_atc_code(build):
     # The list has old codes. Only a code of the same main group is one of the substance.
     ("everolimusum", "L01XE10", {"EVEROLIMUS": ["L01EG02"]}, "EVEROLIMUS"),
     ("hydrochlorothiazidum", "C09DA08", {"HYDROCHLOROTHIAZIDE": ["C03AA03"]}, None),
+    # The code stands at another substance: Lisdexamfetamin-Mepha (70022), Tetralysal (56853), Locoid (36481).
+    ("dexamfetaminum", "N06BA12", {"DEXAMFETAMINE": ["N06BA02"], "LISDEXAMFETAMINE": ["N06BA12"]}, None),
+    ("tetracyclinum", "J01AA04", {"TETRACYCLINE": ["J01AA07"], "LYMECYCLINE": ["J01AA04"]}, None),
+    ("hydrocortisonum", "D07AB02", {"HYDROCORTISONE": ["D07AA02"], "HYDROCORTISONE BUTYRATE": ["D07AB02"]}, None),
     # The row of another salt, or of a relative.
     ("protamini hydrochloridum", "V03AB14", {"PROTAMINE SULFATE": ["V03AB14"]}, None),
     ("sunitinibum", "L01EX01", {"SUNITINIB MALATE": ["L01EX01"]}, None),
@@ -603,6 +608,7 @@ def test_swiss_product_joins_by_its_atc_code(build):
     ("diamorphinum", "N07BC06", {"MORPHINE": ["N07BC06"]}, None),
     ("iodum", "V08AB10", {"IOMEPROL": ["V08AB10"]}, None),
     ("", "", {"AAA": []}, None),
+    ("", "J06AA03", {"AAA": ["J06AA03"]}, None),
     (None, None, {"AAA": []}, None),
 ])
 def test_swiss_substance_must_be_that_of_the_row(build, substances, code, molecules, joined):
@@ -625,6 +631,14 @@ def test_one_substance_with_the_code_of_a_combination_joins_no_row(build):
                  swissmedic_drugs=[{"zulassungsnummer": "7", "bezeichnung": "B", "atc_code": "N02AA55",
                                     "wirkstoffe": "oxycodoni hydrochloridum"}])
     assert [r["country_ids"] for r in rows.values()] == [{}, {}]
+
+
+def test_swiss_product_does_not_join_a_salt_that_has_its_name_as_a_synonym(build):
+    row = build(chembl_drugs=[chembl("DIACETYLMORPHINE HYDROCHLORIDE", atc_classifications=["N07BC06"],
+                                     synonyms=[syn("Diamorphine")])],
+                swissmedic_drugs=[{"zulassungsnummer": "7", "bezeichnung": "B", "atc_code": "N07BC06",
+                                   "wirkstoffe": "diamorphinum"}])["DIACETYLMORPHINE HYDROCHLORIDE"]
+    assert row["country_ids"] == {}
 
 
 def test_swiss_product_joins_by_a_synonym_of_the_row(build):
