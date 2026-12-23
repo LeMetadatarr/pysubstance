@@ -1,4 +1,4 @@
-"""A refresh of the same CSV file drops a removed drug; of another, keeps the old file."""
+"""A refresh that lacks drugs of the old file keeps it: the CSV file can be cut short."""
 import json
 
 from harvestkit import run_cli
@@ -19,13 +19,13 @@ def rows(folder, suffix=""):
     return [json.loads(line)["drugbank_id"] for line in path.read_text().splitlines()]
 
 
-def test_the_same_file_drops_a_removed_drug_and_keeps_no_file(tmp_path):
+def test_the_same_path_with_fewer_drugs_keeps_the_old_file(tmp_path):
     out = tmp_path / "out"
     harvest(tmp_path / "a.csv", out, ("DB1", "DB2", "DB3"))
-    harvest(tmp_path / "a.csv", out, ("DB1", "DB3"), "--refresh")
+    harvest(tmp_path / "a.csv", out, ("DB1",), "--refresh")  # as a file cut short
 
-    assert rows(out) == ["DB1", "DB3"]
-    assert not list(out.glob("*.kept-*"))
+    assert rows(out) == ["DB1"]
+    assert rows(out, ".kept-1") == ["DB1", "DB2", "DB3"]
 
 
 def test_another_file_keeps_the_old_file(tmp_path):
