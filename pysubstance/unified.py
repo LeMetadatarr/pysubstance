@@ -322,9 +322,9 @@ _SPELLINGS = tuple((re.compile(given), common) for given, common in (
 #: More salts, esters and solvents that the Dutch list adds to a name.
 _DUTCH_SALT_WORDS = _SALT_WORDS | frozenset("""
     acetonide acetonsolvate anhydride benzoate butanol butylamine choline cilexetil citroenzuur cyclamate
-    decanoate diacetate diadipate diaspartate dibesilate dibromide dichloride diethylamine difumarate digluconate
-    dihydrobromide dihydrogen dimaleate dimeglumine dimesilate dimethylsulfoxide dinitrate dipalmitate dipotassium
-    dipropionate ditartrate ditosilate embonate enantate ethylsuccinate etiprate furoate hemi hemisuccinate
+    cyclotate decanoate diacetate diadipate diaspartate dibesilate dibromide dichloride diethylamine
+    diisethionate difumarate digluconate dihydrobromide dihydrogen dimaleate dimeglumine dimesilate dimethylsulfoxide dinitrate dipalmitate dipotassium
+    dipropionate ditartrate ditosilate embonate enantate epolamine ethylsuccinate etiprate furoate hemi hemisuccinate
     hemitartrate hexacetonide hippurate hydrogen isetionate lactobionate methylsulfate monofumarate mononitrate
     monopotassium olamine palmitate pamoatinezuur pentahydrochloride pivalate propanediol propanolsolvate
     propionate propyleneglycolate pyroglutaminezuur resinate solvate tert tetrahydrochloride tetrasodium
@@ -342,7 +342,7 @@ def _letters(word: str) -> str:
 
 _SALT = "|".join(sorted({_letters(w).removesuffix("e") for w in _DUTCH_SALT_WORDS}, key=len, reverse=True))
 _SALTS = re.compile(f"(({_SALT})e?)*")
-_ACID = re.compile("(ium|ine?)?sur|at")
+_ACID = re.compile("(ium|ine?)?sur|at|ikakid")
 #: The "e" at the end of a word or before its salts: amlodipine, AMLODIPINEBESILAAT. Any other "e" counts, as in
 #: maleate and malate.
 _LAST_E = re.compile(f"(?<=.)e(?=(({_SALT})e?)*$)")
@@ -426,6 +426,62 @@ def _entry_of_atc(canonical: dict, atc_to_entries: dict, field: str, substances:
         if len(holders) == 1:
             found[id(holders[0])] = holders[0]
     return next(iter(found.values())) if len(found) == 1 else None
+
+
+#: Latin forms: natrii, natricum, oxycodoni, dimethylis, acetas, ibuprofenum. "ADNr" is recombinant.
+_LATIN = tuple((re.compile(latin), common) for latin, common in (
+    (r"\b(\w*hydric(um|us)|adnr)\b", ""), (r"(natri|kali|calci|magnesi)c(um|us)\b", r"\1um"), (r"ii\b", "ium"),
+    (r"(?<=[a-z]{3})i\b|(?<=yl)is\b", ""), (r"(?<=..)as\b", "ate"), (r"(?<=..[^i\W])um\b", ""),
+    ("hydrogeno", "hydrogen "), ("troph", "trop")))
+#: The Latin name of mesna and of insulin lispro ends in "-um".
+_LAST_VOWEL = re.compile(r"(?<=\w{3})[ao]\b", re.IGNORECASE)
+
+
+@lru_cache(maxsize=None)
+def _from_latin(name: str) -> str:
+    """A Latin substance near its English name: "oxycodon hydrochlorid" for oxycodoni hydrochloridum."""
+    name = re.sub(r"\bacidum (\w+ic)um\b", r"\1 acid", name.lower())
+    for latin, common in _LATIN:
+        name = latin.sub(common, name)
+    return name
+
+
+def _entry_of_latin(by_spelling: dict, atc_to_entries: dict, code: str, substances: list) -> Optional[dict]:
+    """The one row of a product with Latin substances and an ATC code without a name.
+
+    It is the row with the name of the substance, or else the row that has the
+    code and the name without its salt. When the code stands at another
+    substance only, the name or the code is wrong: lisdexamfetamine products
+    are in the list as dexamfetaminum.
+    """
+    names = [_from_latin(s) for s in substances]
+    if not names:
+        return None
+    combination = len(names) > 1
+    code = code.strip()
+    with_code = atc_to_entries.get(code, [])
+    # The code of a combination can also stand at one of its substances.
+    holders = [e for e in with_code if bool(_COMBINATION.search(e["inn"])) == combination]
+    if combination:
+        holders = [e for e in holders
+                   if any(_salts_added(n, _parts(e["inn"], _NAME_SEPARATORS)[0]) is not None for n in names)]
+    else:
+        name = _LAST_VOWEL.sub("", names[0])
+        spelling = _spelling(names[0])
+        same = by_spelling.get(spelling)
+        if (len(holders) < len(with_code)  # one line of a combination product
+                or same and not _salts(same["inn"]) <= {m[0] for m in re.finditer(_SALT, spelling)}):
+            same = None
+        holders = [e for e in holders if any((salts := _salts_added(name, _LAST_VOWEL.sub("", n))) is not None
+                                             and _salts(e["inn"]) <= salts for n in [e["inn"], *e["synonyms"]])]
+        # The list has old codes, that no row has: everolimus with L01XE10, not L01EG02.
+        old = not with_code and same and (
+            not same["atc_codes"] or any(c.startswith(code[:3]) for c in same["atc_codes"]))
+        if same and (same in with_code or holders or old):
+            return same
+    if len(holders) > 1:  # a salt and its substance
+        holders = [e for e in holders if not _salts(e["inn"])]
+    return holders[0] if len(holders) == 1 else None
 
 
 # ---------------------------------------------------------------------------
@@ -776,22 +832,22 @@ def build(cache_dir: Path, output_dir: Path):
 
     # --- Switzerland: Swissmedic (match by ATC) ---
     print("  swissmedic_drugs …")
-    # Build ATC → entry index for swissmedic
+    # ATC → entry index, also for the Netherlands
     atc_to_entries: dict[str, list] = {}
     for e in {id(v): v for v in canonical.values()}.values():
         for atc in e.get("atc_codes", []):
             atc_to_entries.setdefault(atc, []).append(e)
+    by_spelling = _by_spelling(canonical)
     for row in load_jsonl("swissmedic_drugs", cache_dir, damaged):
-        atc = (row.get("heilmittelcode") or "").strip()
-        brand = (row.get("bezeichnung") or "").strip()
-        zul = row.get("zulassungsnummer")
-        for e in atc_to_entries.get(atc, []):
-            _add_brand(e, brand)
-            _add_country_id(e, "CH", str(zul) if zul else None)
+        # Harvests of the shorter list have no ATC code.
+        entry = _entry_of_latin(by_spelling, atc_to_entries, row.get("atc_code") or "",
+                                _parts(row.get("wirkstoffe") or "", ","))
+        if entry is not None:
+            _add_brand(entry, (row.get("bezeichnung") or "").strip())
+            _add_country_id(entry, "CH", str(row.get("zulassungsnummer") or ""))
 
     # --- Netherlands: CBG ---
     print("  cbg_drugs …")
-    by_spelling = _by_spelling(canonical)
     for row in load_jsonl("cbg_drugs", cache_dir, damaged):
         substances = row.get("werkzamestoffen") or ""
         if isinstance(substances, list):
