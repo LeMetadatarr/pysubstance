@@ -70,7 +70,6 @@ def _iter_csv(text: str) -> Iterator[dict]:
 class DrugbankOpenSource(Source):
     name = "drugbank_open"
     id_field = "drugbank_id"
-    row_options = ("_csv_path",)
     default_delay = 2.0
 
     def __init__(self, *, delay: Optional[float] = None) -> None:

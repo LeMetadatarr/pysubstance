@@ -125,7 +125,7 @@ python -m pysubstance.unified --output ~/.cache/metadatarr/scrapers/
 
 The individual harvests are resumable. You can stop any harvester with Ctrl-C and rerun the same command to continue from the last checkpoint.
 
-When a `--refresh` of `drugbank_open` lacks rows of the old file and the `--csv` path differs, the old file stays as `drugbank_open.jsonl.kept-1`, or the next free number, with a warning. With the same path, a drug that the file no longer has is dropped.
+When a `--refresh` of `drugbank_open` lacks rows of the old file, the old file stays as `drugbank_open.jsonl.kept-1`, or the next free number, with a warning. This is so also for a drug that DrugBank removed, because a CSV file that was cut short looks the same.
 
 ## Worth publishing on Hugging Face?
 
