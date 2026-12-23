@@ -467,10 +467,11 @@ def test_titck_parse_workbook_filters_non_aktif(tmp_path):
 
 
 def test_swissmedic_find_xlsx_url_extracts_link():
-    html = ('<a href="/dam/jcr:27/Zugelassene_Arzneimittel%20HAM_oind_30112026.1.xlsx">without indication</a>'
-            '<a href="/dam/jcr:6b/Zugelassene_Arzneimittel%20HAM_ind_30112026.2.xlsx">list</a>')
+    html = ('<a href="/dam/jcr:19/Erweiterte_Arzneimittelliste%20HAM_oind_30112026.1.xlsx">without indication</a>'
+            '<a href="/dam/jcr:6b/Zugelassene_Arzneimittel%20HAM_ind_30112026.2.xlsx">without ATC code</a>'
+            '<a href="/dam/jcr:8a/Erweiterte_Arzneimittelliste%20HAM_ind_30112026.3.xlsx">list</a>')
     assert _find_xlsx_url(html) == (
-        "https://www.swissmedic.ch/dam/jcr:6b/Zugelassene_Arzneimittel%20HAM_ind_30112026.2.xlsx"
+        "https://www.swissmedic.ch/dam/jcr:8a/Erweiterte_Arzneimittelliste%20HAM_ind_30112026.3.xlsx"
     )
 
 

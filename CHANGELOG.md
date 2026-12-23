@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.6a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.6a1) (2026-12-23)
+
+[Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.5a1...0.1.6a1)
+
+**Merged pull requests:**
+
+- fix: join Swiss products by the ATC code of the extended Swissmedic list [\#18](https://github.com/LeMetadatarr/pysubstance/pull/18) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.5a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.5a1) (2026-12-23)
 
 [Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.4a1...0.1.5a1)

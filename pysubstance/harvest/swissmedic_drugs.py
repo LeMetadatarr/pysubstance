@@ -1,17 +1,19 @@
 """Swissmedic (Switzerland) approved drug list scraper — migrated onto the engine.
 
-Downloads the official "Zugelassene Arzneimittel" xlsx from swissmedic.ch,
-yielding German/French drug names, registration numbers, ATC-like
-therapeutic codes, and dispensing categories.
+Downloads the official "Erweiterte Arzneimittelliste" xlsx from swissmedic.ch.
+It has the products of the list "Zugelassene Arzneimittel", and also their ATC
+code and their active substances.
 
 Schema per row:
   zulassungsnummer, bezeichnung, zulassungsinhaber, heilmittelcode,
-  abgabekategorie, erstzulassung, language
+  abgabekategorie, erstzulassung, atc_code, wirkstoffe, language
 
-Single whole-dataset fetch — the XLSX is scraped/downloaded once, cached to
-``{output_dir}/_swissmedic_drugs.xlsx`` (exactly like the original), then
-every row is parsed and returned in one shot with ``next_cursor=None``,
-mirroring how ``who_atc`` is migrated. TLS verification is disabled,
+``heilmittelcode`` is a category, for example "Synthetikum". ``wirkstoffe`` has
+the Latin names of the active substances, with a comma between them.
+
+Single whole-dataset fetch — the XLSX is kept in
+``{output_dir}/_swissmedic_extended.xlsx``, then every row is parsed and
+returned in one shot with ``next_cursor=None``. TLS verification is disabled,
 matching the original's ``verify=False`` + ``urllib3.disable_warnings``.
 
 Run it::
@@ -32,8 +34,8 @@ LISTS_PAGE = (
     "https://www.swissmedic.ch/de/therapeutic-products-lists-data/"
     "listen-und-verzeichnisse/verzeichnisse-humanarzneimittel.html"
 )
-#: "Zugelassene Arzneimittel HAM_ind": the human medicines with an indication.
-_LIST_NAME = "zugelassene_arzneimittel%20ham_ind"
+#: "Erweiterte Arzneimittelliste HAM_ind": the human medicines with an indication.
+_LIST_NAME = "erweiterte_arzneimittelliste%20ham_ind"
 HEADER_ROW = 7
 #: The German half of each bilingual header.
 COLUMNS = {
@@ -43,6 +45,8 @@ COLUMNS = {
     "heilmittelcode": "Heilmittelcode",
     "abgabekategorie": "Abgabekategorie Arzneimittel",
     "erstzulassung": "Erstzulassungs-datum Arzneimittel",
+    "atc_code": "ATC-Code",
+    "wirkstoffe": "Wirkstoff(e)",
 }
 
 
@@ -57,8 +61,8 @@ def _find_xlsx_url(html: str) -> str:
 
 
 def _german(header: Any) -> str:
-    """The German name is before the first empty line of a bilingual header."""
-    return re.sub(r"-\s+", "-", re.split(r"\n\s*\n", cell(header))[0].strip())
+    """The German name is before the first empty line of a bilingual header, or before "Date"."""
+    return re.sub(r"-\s+", "-", re.split(r"\n\s*\n|\n(?=Date )", cell(header))[0].strip())
 
 
 def _parse_workbook(ws) -> List[dict]:
@@ -110,7 +114,7 @@ class SwissmedicDrugsSource(_HttpMixin, Source):
             r.raise_for_status()
             return r.content
 
-        cache_xlsx = cached_zip(self.name, output_dir / "_swissmedic_drugs.xlsx", download)
+        cache_xlsx = cached_zip(self.name, output_dir / "_swissmedic_extended.xlsx", download)
         wb = openpyxl.load_workbook(cache_xlsx, read_only=True, data_only=True)
         ws = wb.active
         rows = _parse_workbook(ws)
