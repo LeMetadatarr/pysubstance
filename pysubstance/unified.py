@@ -23,6 +23,7 @@ import os
 import re
 import sys
 import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -311,33 +312,46 @@ def _add_product(canonical: dict, name: str, source: str, country: str, separato
     return True
 
 
+#: The name of a combination. A comma does not show one: SULFADIAZINE, SILVER.
 _COMBINATION = re.compile(r"/|\+|\band\b|\bwith\b|\bcombinations?\b", re.IGNORECASE)
-#: Spellings that differ between Dutch and English: fenytoïne, phenytoin.
+#: Spellings that differ between Dutch or Latin and English: fenytoïne, phenytoin.
 _SPELLINGS = (("ph", "f"), ("th", "t"), ("ch", "c"), ("ae", "e"), ("oe", "e"), ("y", "i"), ("j", "i"), ("c", "k"),
               ("z", "s"))
-_DUTCH_CATION = re.compile(r"(di|tri)?(natrium|kalium|kalsium|magnesium)")
+#: What can stand before the name, after `_spelling`: natriumvalproaat, natrii valproas, acidum valproicum.
+_CATION = re.compile(r"^((di|tri)?(natri|kali|kalki|magnesi)(um)?|akidum)")
 
 
+@lru_cache(maxsize=None)
 def _spelling(word: str) -> str:
-    """``word`` in one spelling for Dutch and English, only letters and digits."""
+    """``word`` in one spelling for the registries and English, only letters and digits."""
     word = "".join(c for c in unicodedata.normalize("NFKD", word.lower()) if c.isascii() and c.isalnum())
     for given, common in _SPELLINGS:
         word = word.replace(given, common)
     return re.sub(r"([a-z])\1+", r"\1", word)
 
 
-def _is_dutch_name_of(dutch: str, name: str) -> bool:
-    """Whether a Dutch substance starts with the English name of an ATC code.
+def _is_name_of(local: str, name: str) -> bool:
+    """Whether a Dutch or Latin substance starts with an English name.
 
     A registry also gives the code of a relative: diamorfine has that of morphine.
     """
     words = [w for w in _words(re.sub(r"ic acid\b", "", name, flags=re.IGNORECASE)) if w not in _SALT_WORDS]
-    stems = [re.sub(r"(?<=...)[aeiou]+$", "", _spelling(w)) for w in words]
+    stems = [re.sub(r"(?<=....)(i?um|[aeiou]+)$", "", _spelling(w)) for w in words]
     if not stems or len(stems[0]) < 4:
         return False
-    found = _spelling(dutch)
-    return (found.startswith(stems[0]) or _DUTCH_CATION.sub("", found, count=1).startswith(stems[0])) and all(
-        stem in found for stem in stems)
+    found = _spelling(local)
+    rest = _CATION.sub("", found)
+    # "Magnesia" is not the name of each salt of magnesium.
+    longer = len(stems[0]) > len(found) - len(rest)
+    return (rest.startswith(stems[0]) or longer and found.startswith(stems[0])) and all(s in found for s in stems)
+
+
+def _holders(atc_to_entries: dict, code: str, combination: bool) -> list:
+    """The rows with an ATC code that can be the product.
+
+    The code of a combination can also stand at one of its substances.
+    """
+    return [e for e in atc_to_entries.get(code.strip(), []) if bool(_COMBINATION.search(e["inn"])) == combination]
 
 
 def _entry_of_atc(canonical: dict, atc_to_entries: dict, field: str, substances: list) -> Optional[dict]:
@@ -351,13 +365,10 @@ def _entry_of_atc(canonical: dict, atc_to_entries: dict, field: str, substances:
     found = {}
     for item in field.split("#"):
         code, _, name = item.strip().partition(" - ")
-        # The code of a combination can also stand at one of its substances.
-        holders = [e for e in atc_to_entries.get(code.strip(), [])
-                   if (len(_parts(e["inn"], _NAME_SEPARATORS)) > 1 if combination
-                       else not _COMBINATION.search(e["inn"]))]
+        holders = _holders(atc_to_entries, code, combination)
         if name:
             first = _parts(name, _NAME_SEPARATORS)[:1] if combination else [name]
-            if not any(_is_dutch_name_of(s, n) for s in substances for n in first):
+            if not any(_is_name_of(s, n) for s in substances for n in first):
                 continue
             named = canonical.get(normalize(name))
             holders = [e for e in holders if (e is named if named is not None
@@ -365,6 +376,19 @@ def _entry_of_atc(canonical: dict, atc_to_entries: dict, field: str, substances:
         if len(holders) == 1:
             found[id(holders[0])] = holders[0]
     return next(iter(found.values())) if len(found) == 1 else None
+
+
+def _entry_of_code(atc_to_entries: dict, code: str, substances: list) -> Optional[dict]:
+    """The one row that has an ATC code and a name of the substances, Latin in the Swiss list."""
+    combination = len(substances) > 1
+    holders = _holders(atc_to_entries, code, combination)
+    if substances:
+        holders = [e for e in holders if any(
+            _is_name_of(s, _parts(n, _NAME_SEPARATORS)[0] if combination else n)
+            for n in ([e["inn"]] if combination else [e["inn"], *e["synonyms"]]) for s in substances)]
+    if len(holders) > 1:  # a salt and its substance
+        holders = [e for e in holders if _base(e["inn"]) == normalize(e["inn"])]
+    return holders[0] if len(holders) == 1 else None
 
 
 # ---------------------------------------------------------------------------
@@ -715,18 +739,17 @@ def build(cache_dir: Path, output_dir: Path):
 
     # --- Switzerland: Swissmedic (match by ATC) ---
     print("  swissmedic_drugs …")
-    # Build ATC → entry index for swissmedic
+    # ATC → entry index, also for the Netherlands
     atc_to_entries: dict[str, list] = {}
     for e in {id(v): v for v in canonical.values()}.values():
         for atc in e.get("atc_codes", []):
             atc_to_entries.setdefault(atc, []).append(e)
     for row in load_jsonl("swissmedic_drugs", cache_dir, damaged):
-        atc = (row.get("heilmittelcode") or "").strip()
-        brand = (row.get("bezeichnung") or "").strip()
-        zul = row.get("zulassungsnummer")
-        for e in atc_to_entries.get(atc, []):
-            _add_brand(e, brand)
-            _add_country_id(e, "CH", str(zul) if zul else None)
+        # Harvests of the shorter list have no ATC code.
+        entry = _entry_of_code(atc_to_entries, row.get("atc_code") or "", _parts(row.get("wirkstoffe") or "", ","))
+        if entry is not None:
+            _add_brand(entry, (row.get("bezeichnung") or "").strip())
+            _add_country_id(entry, "CH", str(row.get("zulassungsnummer") or ""))
 
     # --- Netherlands: CBG ---
     print("  cbg_drugs …")

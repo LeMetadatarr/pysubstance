@@ -575,6 +575,8 @@ def test_swiss_product_joins_by_its_atc_code(build):
     ("bupivacaini hydrochloridum", "N01BB10", {"LEVOBUPIVACAINE": ["N01BB10"]}, None),
     # The code of a combination can also stand at one of its substances.
     ("oxycodoni hydrochloridum, naloxoni hydrochloridum anhydricum", "N02AA55", {"OXYCODONE": ["N02AA55"]}, None),
+    ("natrii hyaluronas, sulfadiazinum argenticum", "D06BA51", {"SULFADIAZINE, SILVER": ["D06BA51"]}, None),
+    ("rocuronii bromidum", "M03AC09", {"ROCURONIUM BROMIDE": ["M03AC09"]}, "ROCURONIUM BROMIDE"),
     ("", "", {"AAA": []}, None),
     (None, None, {"AAA": []}, None),
 ])
@@ -590,6 +592,13 @@ def test_swiss_product_joins_by_a_synonym_of_the_row(build):
                 swissmedic_drugs=[{"zulassungsnummer": "7", "bezeichnung": "B", "atc_code": "R03AC02",
                                    "wirkstoffe": "salbutamolum"}])["ALBUTEROL"]
     assert (row["country_ids"], row["brand_names"]) == ({"CH": ["7"]}, ["B"])
+
+
+def test_the_name_of_a_metal_is_not_that_of_each_salt(build):
+    rows = build(chembl_drugs=[chembl("MAGNESIUM OXIDE", atc_classifications=["A06AD02"], synonyms=[syn("Magnesia")])],
+                 swissmedic_drugs=[{"zulassungsnummer": "7", "bezeichnung": "B", "atc_code": "A06AD02",
+                                    "wirkstoffe": "magnesii hydroxidum"}])
+    assert rows["MAGNESIUM OXIDE"]["country_ids"] == {}
 
 
 def test_swiss_combination_joins_the_row_of_its_atc_code(build):
@@ -624,6 +633,7 @@ def test_older_swiss_harvest_without_an_atc_code_still_builds(build):
     ("FOSAPREPITANTDIMEGLUMINE", "A04AD12 - Aprepitant", {"APREPITANT": ["A04AD12"]}, None),
     ("OPICAPON", "N07BA04 - Cytisinicline", {"CYTISINICLINE": ["N07BA04"]}, None),
     # Dutch and English spelling.
+    ("CALCIUMFOLINAAT 5-WATER", "V03AF03 - Calcium Folinate", {"CALCIUM FOLINATE": ["V03AF03"]}, "CALCIUM FOLINATE"),
     ("MORFINESULFAAT 5-WATER", "N02AA01 - Morphine", {"MORPHINE": ["N02AA01"]}, "MORPHINE"),
     ("FENYTOÏNE NATRIUM", "N03AB02 - Phenytoin", {"PHENYTOIN": ["N03AB02"]}, "PHENYTOIN"),
     ("NATRIUMIBANDRONAAT 1-WATER", "M05BA06 - Ibandronic Acid", {"IBANDRONIC ACID": ["M05BA06"]}, "IBANDRONIC ACID"),
