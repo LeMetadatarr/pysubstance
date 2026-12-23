@@ -62,6 +62,7 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 | `combinations` | list of objects | Products and labels that have this substance and others: `source`, `country`, `brand`, `id`, `status`, `substances`, and `boxed_warning` when the label has one. |
 | `ipa` | object | Mapping from language code to IPA pronunciations when available. |
 | `arpabet` | string or null | ARPABET pronunciation when available. |
+| `synonym_pronunciations` | object | Pronunciations of synonyms of the row: the word in lower case, then its `ipa` and `arpabet`. `ipa` and `arpabet` of the row are only for `inn`. |
 | `categories` | list of strings | Psychoactive or therapeutic categories. |
 | `tripsit_summary` | string or null | Harm-reduction summary when available. |
 | `conflicts` | object | Field name to the list of values that the sources do not agree on. Each item has `source` and `value`. When two ChEMBL molecules have one name, the last one fills the row. A record with the name of the row wins over one that came through a synonym. |

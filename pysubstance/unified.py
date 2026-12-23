@@ -112,6 +112,7 @@ def _empty_entry(inn: str) -> dict:
         "combinations": [],
         "ipa": {},
         "arpabet": None,
+        "synonym_pronunciations": {},
         "categories": [],
         "tripsit_summary": None,
         "conflicts": {},
@@ -802,27 +803,18 @@ def build(cache_dir: Path, output_dir: Path):
         key = normalize(row.get("term", ""))
         if key in canonical:
             e, lang, ipa = canonical[key], row.get("language") or "und", row.get("ipa")
-            if not ipa:
-                continue
-            own, held, mark = _is_own(e, key), e["ipa"].get(lang), f"ipa {lang}"
-            lost = None
-            if held and not own and mark not in e["_synonym"]:
-                lost = ipa
-            else:
+            if ipa and _is_own(e, key):
                 e["ipa"][lang] = ipa
-                if own and mark in e["_synonym"]:
-                    lost = held
-                    e["_synonym"].discard(mark)
-                elif not own:
-                    e["_synonym"].add(mark)
-            if lost and lost != e["ipa"][lang]:
-                _conflict(e, "ipa", lost, "wiktionary_pronunciations", language=lang)
+            elif ipa:  # it is the sound of another word than the name of the row
+                e["synonym_pronunciations"].setdefault(key, {}).setdefault("ipa", {})[lang] = ipa
 
     for row in load_jsonl("cmu_pronunciations", cache_dir, damaged):
         key = normalize(row.get("term", ""))
-        if key in canonical:
+        if key in canonical and row.get("arpabet"):
             e = canonical[key]
-            _claim(e, "arpabet", row.get("arpabet"), "cmu_pronunciations", own=_is_own(e, key))
+            spoken = e if _is_own(e, key) else e["synonym_pronunciations"].setdefault(key, {})
+            if not spoken.get("arpabet"):
+                spoken["arpabet"] = row["arpabet"]
 
     # ------------------------------------------------------------------
     # Step 9: Deduplicate and write
