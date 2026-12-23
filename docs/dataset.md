@@ -66,7 +66,7 @@ One row per INN or active ingredient. Each row is a JSON object with these field
 | `categories` | list of strings | Psychoactive or therapeutic categories. |
 | `tripsit_summary` | string or null | Harm-reduction summary when available. |
 | `conflicts` | object | Field name to the list of values that the sources do not agree on. Each item has `source` and `value`. When two ChEMBL molecules have one name, the last one fills the row. A record with the name of the row wins over one that came through a synonym. |
-| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). Empty when the build had every source. |
+| `incomplete_sources` | object | Source name to `cut` (the harvest did not reach its end, lost rows, or the file has fewer bytes than its checkpoint records), `no_checkpoint` (no checkpoint of this dataset beside the file, so it may hold only a part), `old_checkpoint` (the checkpoint records no size, or fewer added rows than its total, so the file is not known to be whole), `absent` (no file) or `damaged` (a line was skipped, or had bytes that are not UTF-8). An absent file of `tripsit_drugs`, `erowid_substances`, `wiktionary_pronunciations` or `cmu_pronunciations` is not named: this package does not harvest them. Empty when the build had every other source. |
 
 A combination product gives no brand name, identifier or warning to its single substances. It stands in their `combinations`, and in a row of its own when a source has one for the combination, for example EMA.
 
@@ -106,9 +106,9 @@ A harvest from before this field was stored has no `spl_product_data_elements`. 
 
 A label is joined on `substance_name` and UNII first, then on `generic_name` without the words of salts and dosage forms. The harvest is complete when `openfda_labels_checkpoint.json` beside it says so. Without that file, or when the labels file has a damaged line, no value is `false`.
 
-### `unified_drugs.manifest.json`
+### `unified_drugs_manifest.json`
 
-The build writes this file beside the dataset. It has the number of `rows`, `complete` (boolean), `incomplete_sources`, `damaged_lines` (for each source, how many lines were skipped and how many had bytes that are not UTF-8), and two counts of labels with a boxed warning that no row shows: `boxed_warning_labels_without_a_name` and `boxed_warning_labels_of_no_row`.
+The build writes this file beside the dataset, and the same content as `unified_drugs.manifest.json`, the name of earlier versions. Before the build replaces the dataset, it writes both as partial, with the source `unified_drugs` and the reason `stopped`, so a build that was stopped is not complete. It has `state` and `sources` in the form that `harvestkit.publish` reads, `missing_optional_sources`, the number of `rows`, `complete` (boolean), `incomplete_sources`, `damaged_lines` (for each source, how many lines were skipped and how many had bytes that are not UTF-8), and two counts of labels with a boxed warning that no row shows: `boxed_warning_labels_without_a_name` and `boxed_warning_labels_of_no_row`.
 
 ## How to generate it
 
@@ -127,9 +127,11 @@ pysubstance-harvest openfda_labels --output ~/.cache/metadatarr/scrapers/
 python -m pysubstance.unified --output ~/.cache/metadatarr/scrapers/
 ```
 
+A harvest is whole when its checkpoint is of this dataset, is at its end, records no loss, records the size of the file, no more bytes than the file has, and records every row as added. A file that you place by hand without a checkpoint is joined, but the build is partial. A file of the four other packages needs no checkpoint. Before you publish a folder that an older version built, build it again. harvestkit 0.1.3a1 and older record no size and can skip a letter that failed: a new build of such a folder is not enough, harvest it again with `--refresh`. The build finds such a harvest by its checkpoint, which records no size or not every row as added. Then the build is partial, and a labels harvest of this kind never gives `false`. One case passes: an old `grls_drugs` harvest that had stored no row before a current harvestkit resumed it.
+
 `--input` names the folder of the harvested files. The default is `~/.cache/metadatarr/scrapers/`, also when `--output` names another folder. A harvest that did not reach its end is used as it is, with a warning, and the rows and the manifest name it.
 
-The individual harvests are resumable. You can stop any harvester with Ctrl-C and rerun the same command to continue from the last checkpoint. To harvest again, delete the files that the harvester names.
+The individual harvests are resumable. You can stop any harvester with Ctrl-C and rerun the same command to continue from the last checkpoint. Do not resume a harvest that harvestkit 0.1.3a1 or older started: it can skip years of labels. Use `--refresh`. A `grls_drugs` harvest that was killed during a write and then resumed records one added row too few, so the build is partial until you use `--refresh`. To harvest again, delete the files that the harvester names.
 
 `fda_ndc`, `health_canada_drugs`, `pharmac_drugs` and `swissmedic_drugs` read one ZIP or workbook, and save it in the output folder. Each new harvest downloads it again. The new file takes the place of the saved one only after it was read, and the saved one stays as `<name>.old` (one copy). Two harvests can use the same folder at a time. When the site gives no file that can be read, the saved one is used, and a warning tells its date. The manifest says `complete` then too, so read the log. You can also place the file there by hand.
 

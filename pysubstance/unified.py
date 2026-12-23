@@ -11,7 +11,10 @@ warning wins over its absence, and false needs a source that states it.
 
 A product or a label with several substances stands in ``combinations`` of each
 of them, and gives no other field. ``incomplete_sources`` of each row, and the
-manifest beside the output, name the harvests that are absent, cut or damaged.
+manifest beside the output, name the harvests that are absent, cut, damaged or
+without a checkpoint.
+A file of another package that is absent does not count: the manifest and the
+log name it.
 
 Usage:
     python -m pysubstance.unified [--output DIR] [--input DIR]
@@ -39,16 +42,33 @@ def normalize(s: str) -> str:
     return s.strip().lower()
 
 
-def _is_complete(name: str, cache_dir: Path) -> bool:
-    """Whether the harvest of ``name`` reached its end. No checkpoint: yes."""
+def _fault(name: str, cache_dir: Path) -> Optional[str]:
+    """Why the file of harvest ``name`` is not known to be whole, or None.
+
+    The checkpoint must be of this dataset, be at its end, record no loss, and
+    record the size of the file, no more bytes than the file has, and every row
+    as ``added``. A file of
+    :data:`OPTIONAL_SOURCES` may have no checkpoint.
+    """
     path = cache_dir / f"{name}_checkpoint.json"
     if not path.exists():
-        return True
+        return None if name in OPTIONAL_SOURCES else "no_checkpoint"
     try:
         checkpoint = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError:
-        return False
-    return isinstance(checkpoint, dict) and checkpoint.get("cursor", 0) is None
+        if checkpoint.get("dataset", name) != name:
+            return "no_checkpoint"
+        if checkpoint.get("cursor", 0) is not None:
+            return "cut"
+        if "failed" in checkpoint:
+            return "failed"
+        if checkpoint.keys() & {"lost", "cut"}:
+            return "lost"
+        # harvestkit up to 0.1.3a1 recorded no size and no count of added rows.
+        if "size" not in checkpoint or checkpoint.get("added", 0) < checkpoint.get("total", 0):
+            return "old_checkpoint"
+        return None if (cache_dir / f"{name}.jsonl").stat().st_size >= checkpoint["size"] else "cut"
+    except (ValueError, AttributeError, TypeError):  # not the JSON of a checkpoint
+        return "cut"
 
 
 def load_jsonl(name: str, cache_dir: Path, damaged: Optional[dict] = None):
@@ -648,6 +668,17 @@ SOURCES = (
     "drugbank_open", "who_inn",
 )
 
+#: Files of :data:`SOURCES` that this package does not harvest.
+OPTIONAL_SOURCES = ("tripsit_drugs", "erowid_substances", "wiktionary_pronunciations", "cmu_pronunciations")
+
+#: Why a source is incomplete, in the words of the manifests of harvestkit.
+_REASONS = {"absent": "not started", "cut": "stopped", "damaged": "damaged",
+            "no_checkpoint": "no checkpoint", "old_checkpoint": "old checkpoint",
+            "failed": "failed items", "lost": "lost rows"}
+_FAULT_TEXTS = {"no_checkpoint": "no checkpoint, so the file may hold only a part",
+               "old_checkpoint": "harvestkit 0.1.3a1 or older may have left rows out; "
+                                 "harvest it again with --refresh"}
+
 
 def _write(path: Path, text_lines):
     """Replace ``path`` in one step, so a killed run leaves the earlier file."""
@@ -657,6 +688,12 @@ def _write(path: Path, text_lines):
     os.replace(part, path)
 
 
+def _write_manifests(output_dir: Path, manifest: dict):
+    # The second name is that of earlier versions, for the programs that read it.
+    for name in ("unified_drugs_manifest.json", "unified_drugs.manifest.json"):
+        _write(output_dir / name, [json.dumps(manifest, indent=2) + "\n"])
+
+
 # ---------------------------------------------------------------------------
 # Main build
 # ---------------------------------------------------------------------------
@@ -664,16 +701,27 @@ def _write(path: Path, text_lines):
 def build(cache_dir: Path, output_dir: Path):
     """Fold the harvests in ``cache_dir`` into ``unified_drugs.jsonl`` and its manifest.
 
-    A harvest that is absent, cut or damaged gives a warning, and stands in
-    ``incomplete_sources``.
+    A harvest that is absent or not known to be whole stands in
+    ``incomplete_sources``; one with a file also gives a warning. A file of
+    :data:`OPTIONAL_SOURCES` that is absent does not: the manifest and the log
+    name it.
     """
     incomplete = {}
+    losses = {}  # source → "failed" or "lost"; the rows say "cut" for both
+    missing_optional = []
     for name in SOURCES:
         if not (cache_dir / f"{name}.jsonl").exists():
-            incomplete[name] = "absent"
-        elif not _is_complete(name, cache_dir):
-            incomplete[name] = "cut"
-            print(f"  [WARN] {name}: the harvest did not reach its end, only a part is used", file=sys.stderr)
+            if name in OPTIONAL_SOURCES:
+                missing_optional.append(name)
+                print(f"  [INFO] {name}: no file, and this package does not harvest it")
+            else:
+                incomplete[name] = "absent"
+        elif fault := _fault(name, cache_dir):
+            incomplete[name] = fault
+            if fault in ("failed", "lost"):
+                incomplete[name], losses[name] = "cut", fault
+            print(f"  [WARN] {name}: {_FAULT_TEXTS.get(fault, 'the harvest did not reach its end or lost rows, only a part is used')}",
+                  file=sys.stderr)
     damaged: dict[str, dict] = {}  # source → counts of its damaged lines
 
     canonical: dict[str, dict] = {}  # normalized_name → entry dict
@@ -952,8 +1000,7 @@ def build(cache_dir: Path, output_dir: Path):
         for key in map(normalize, names):
             if key in canonical:
                 _add_brand(canonical[key], (row.get("brand_name") or "").strip())
-    warnings.settle(complete=(cache_dir / "openfda_labels_checkpoint.json").exists()
-                    and "openfda_labels" not in incomplete and "openfda_labels" not in damaged)
+    warnings.settle(complete="openfda_labels" not in incomplete and "openfda_labels" not in damaged)
 
     print(f"  After country datasets: {len(set(id(v) for v in canonical.values())):,} unique entries")
 
@@ -1038,7 +1085,8 @@ def build(cache_dir: Path, output_dir: Path):
     # ------------------------------------------------------------------
     print("Step 9: Deduplicating and writing …")
     for name in damaged:
-        incomplete.setdefault(name, "damaged")
+        if incomplete.get(name, "no_checkpoint") == "no_checkpoint":
+            incomplete[name] = "damaged"
     rows_out = list({id(e): e for e in canonical.values()}.values())
     for entry in rows_out:
         del entry["_origin"], entry["_synonym"]
@@ -1049,16 +1097,28 @@ def build(cache_dir: Path, output_dir: Path):
             entry["conflicts"]["atc_codes"] = codes
 
     output_path = output_dir / "unified_drugs.jsonl"
+    # Until the new manifests are there, the old ones do not speak for the new rows.
+    _write_manifests(output_dir, {
+        "complete": False, "incomplete_sources": {"unified_drugs": "stopped"},
+        "dataset": "unified_drugs", "state": "partial",
+        "sources": {"unified_drugs": {"state": "partial", "reason": "stopped"}}})
     _write(output_path, (json.dumps(row, ensure_ascii=False) + "\n" for row in rows_out))
     manifest = {
         "rows": len(rows_out),
         "complete": not incomplete,
         "incomplete_sources": incomplete,
+        "missing_optional_sources": missing_optional,
+        # The form that harvestkit.publish reads.
+        "dataset": "unified_drugs",
+        "state": "partial" if incomplete else "complete",
+        "sources": {name: {"state": "partial", "reason": _REASONS[losses.get(name, incomplete[name])]}
+                    if name in incomplete else {"state": "complete"}
+                    for name in SOURCES if name not in missing_optional},
         "damaged_lines": damaged,
         "boxed_warning_labels_without_a_name": warnings.nameless,
         "boxed_warning_labels_of_no_row": warnings.unknown,
     }
-    _write(output_dir / "unified_drugs.manifest.json", [json.dumps(manifest, indent=2) + "\n"])
+    _write_manifests(output_dir, manifest)
 
     # ------------------------------------------------------------------
     # Stats

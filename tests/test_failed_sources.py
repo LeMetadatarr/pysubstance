@@ -763,10 +763,13 @@ def test_failed_run_starts_again_at_the_same_letter(make, tmp_path):
     net.bad, net.bad_at = (500, ""), 4
     with pytest.raises(requests.HTTPError):
         src.run(tmp_path)
+    checkpoint = tmp_path / "grls_drugs_checkpoint.json"
+    assert json.loads(checkpoint.read_text())["cursor"] == 1
     src, net = make("grls_drugs")
-    src.run(tmp_path, limit=2)
+    src.run(tmp_path)
     rows = [json.loads(line) for line in (tmp_path / "grls_drugs.jsonl").read_text().splitlines()]
-    assert [r["query_letter"] for r in rows] == ["а", "б"]
+    assert [r["query_letter"] for r in rows] == ["а"]  # the stub gives one drug for each letter
+    assert json.loads(checkpoint.read_text())["cursor"] is None
 
 
 def test_openfda_asks_with_spaces_and_passes_an_empty_month(make):
