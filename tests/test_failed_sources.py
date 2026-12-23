@@ -5,9 +5,13 @@ who_inn, KEGG and Codifa are invented; those of the other sources come from real
 answers. Nothing reaches the network.
 """
 import csv
+import gzip
+import http.server
 import io
 import json
+import os
 import sys
+import threading
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +22,7 @@ import requests
 
 import pysubstance.harvest  # noqa: F401  registers the sources
 from harvestkit.engine import all_sources
+from pysubstance.harvest import _checks
 
 HTML = "<html><head><title>Just a moment...</title></head><body>Please wait</body></html>"
 #: What a source may raise. A KeyError or AttributeError would be an accident.
@@ -283,7 +288,8 @@ SOURCES = {
                   [("datos.gob.cl", lambda t: t[0].text(";"))], ("nombre_producto", "FLUAD")),
     "kegg_drugs": ([Table(["ENTRY", "NAME", "FORMULA", "CLASS"],
                           ["D00001                      Drug", "Water (JP19/USP)", "H2O", "Solvent"])],
-                   [("list/drug", lambda t: "D00001\tWater (JP19/USP)\n"),
+                   [("info/drug", "drug             Drugs\ndr               1 entries\n"),
+                    ("list/drug", lambda t: "D00001\tWater (JP19/USP)\n"),
                     ("get/", lambda t: "".join(f"{c:<12}{v}\n" for c, v in zip(t[0].columns, t[0].rows[0])) + "///\n")],
                    ("formula", "H2O")),
     "openfda_labels": ([
@@ -361,7 +367,7 @@ class Net:
 
     def __init__(self, routes, tables):
         self.routes, self.tables = routes, tables
-        self.urls, self.bad, self.bad_at = [], None, None
+        self.urls, self.bad, self.bad_at, self.headers = [], None, None, {}
 
     def body(self, url):
         for part, body in self.routes:
@@ -382,6 +388,7 @@ class Net:
         resp.status_code, resp.url = status, full
         resp.raw = io.BytesIO(body.encode() if isinstance(body, str) else body)
         resp.encoding = "utf-8"
+        resp.headers.update(self.headers)
         return resp
 
 
@@ -500,13 +507,102 @@ CACHED = {"fda_ndc": "_fda_ndc.zip", "swissmedic_drugs": "_swissmedic_drugs.xlsx
 def test_damaged_cache_file_is_fetched_again(make, name, tmp_path):
     good = make(name)[0].fetch(0)
     whole = (tmp_path / CACHED[name]).read_bytes()
-    src, net = make(name)
-    assert src.fetch(0) == good and not net.urls  # a whole file is used
     for damaged in (whole[:len(whole) // 2], b"", whole[:60] + b"\0" * 20 + whole[80:]):
         (tmp_path / CACHED[name]).write_bytes(damaged)
         src, net = make(name)
-        assert src.fetch(0) == good and net.urls
+        net.bad = (500, "")
+        with pytest.raises(STOPS):
+            src.fetch(0)
+        assert make(name)[0].fetch(0) == good
         assert [p.name for p in tmp_path.iterdir()] == [CACHED[name]]
+
+
+def with_new_value(name):
+    """The tables of a source of CACHED in a later month: the checked field has another value."""
+    field, value = SOURCES[name][2]
+    new = {"fda_ndc": "CIII", "health_canada_drugs": "MARKETED", "pharmac_drugs": "181",
+           "swissmedic_drugs": "1999-01-01"}[name]
+    return field, new, [Table(t.columns, *[[new if str(c)[:10] == value else c for c in row] for row in t.rows],
+                              needed=t.needed, header=t.header) for t in SOURCES[name][0]]
+
+
+@pytest.mark.parametrize("name", CACHED)
+def test_a_new_harvest_reads_the_new_file_of_the_site(make, name):
+    make(name)[0].fetch(0)
+    field, new, tables = with_new_value(name)
+    assert make(name, tables=tables)[0].fetch(0)[0][0][field] == new
+
+
+@pytest.mark.parametrize("bad", [(500, ""), (200, HTML)], ids=["500", "block page"])
+@pytest.mark.parametrize("name", CACHED)
+def test_the_earlier_file_stands_in_when_the_site_gives_none(make, name, bad, tmp_path, caplog):
+    good = make(name)[0].fetch(0)
+    os.utime(tmp_path / CACHED[name], (0, 1_700_000_000))
+    src, net = make(name)
+    net.bad = bad
+    assert src.fetch(0) == good
+    assert "2023-11-1" in caplog.text and CACHED[name] in caplog.text
+    assert [p.name for p in tmp_path.iterdir()] == [CACHED[name]]
+
+
+def test_an_archived_copy_does_not_replace_the_earlier_file(make):
+    """The user can place the file of Health Canada by hand; the copy of the archive can be older."""
+    field, new, tables = with_new_value("health_canada_drugs")
+    zipped_tables = SOURCES["health_canada_drugs"][1][0][1]
+    routes = [("web.archive.org/cdx", js([["timestamp", "original"], ["20230101000000", "https://x/allfiles.zip"]])),
+              ("web.archive.org/web", zipped_tables), ("canada.ca", HTML)]
+    first = make("health_canada_drugs", routes)[0].fetch(0)[0]
+    assert first[0][field] == SOURCES["health_canada_drugs"][2][1]
+    make("health_canada_drugs", tables=tables)[0].fetch(0)
+    assert make("health_canada_drugs", routes)[0].fetch(0)[0][0][field] == new
+
+
+LISTS = ["anvisa_drugs", "cbg_drugs", "isp_drugs"]
+
+
+@pytest.mark.parametrize("name", LISTS)
+def test_a_list_that_is_cut_at_a_line_end_stops(make, name):
+    src, net = make(name)
+    whole = net.body(SOURCES[name][1][0][0]).encode()
+    net.headers = {"Content-Length": str(len(whole))}
+    assert src.fetch(0)[0]
+    net.headers = {"Content-Length": str(len(whole + whole.splitlines(keepends=True)[-1]))}
+    with pytest.raises(ValueError, match="Content-Length"):
+        src.fetch(0)
+
+
+def test_the_length_of_a_compressed_answer_is_that_of_its_compressed_bytes():
+    """A real answer over the loopback address."""
+    body = gzip.compress(b"line\n" * 1000)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    answer = requests.get(f"http://127.0.0.1:{server.server_port}/", timeout=10)
+    server.server_close()
+    assert len(answer.content) == 5000 != len(body)
+    _checks.need_whole("x", answer)
+
+
+@pytest.mark.parametrize("count, whole", [("1", True), ("2", False), ("12,935", False)])
+def test_kegg_list_must_have_as_many_drugs_as_kegg_says(make, count, whole):
+    info = f"drug             Drugs\ndr               {count} entries\n                 Last update 2026/12/22\n"
+    src, _ = make("kegg_drugs", [("info/drug", info), *SOURCES["kegg_drugs"][1][1:]])
+    if whole:
+        assert src.fetch(0)[0]
+    else:
+        with pytest.raises(ValueError, match="1 of"):
+            src.fetch(0)
 
 
 @pytest.mark.parametrize("name", CACHED)
