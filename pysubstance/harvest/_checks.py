@@ -165,14 +165,14 @@ def _is_whole_zip(path: Path) -> bool:
         return False
 
 
-#: A live harvest writes its ``.part`` file in one go, so one this many seconds old
+#: A live harvest writes its temporary files in one go, so one this many seconds old
 #: belongs to a process that was killed.
 STALE_PART_SECONDS = 3600
 
 
 def _new_part(path: Path) -> Path:
     """A temporary name beside ``path`` that no other harvest uses. The stale ones are removed."""
-    ours = re.compile(re.escape(path.name) + r"\.[0-9a-f]{32}\.part")
+    ours = re.compile(re.escape(path.name) + r"\.(?:[0-9a-f]{32}\.(?:part|spare)|part)")
     for file in path.parent.iterdir():
         if ours.fullmatch(file.name):
             try:
@@ -191,10 +191,11 @@ def _keep_as_old(path: Path, old: Path, seen: os.stat_result) -> None:
     """
     spare = path.with_name(f"{path.name}.{uuid.uuid4().hex}.spare")
     try:
-        shutil.copy2(path, spare)
+        shutil.copyfile(path, spare)
         # After the copy, so that a harvest that replaces ``path`` during it is seen.
         kept = old.stat() if old.exists() else None
         if not kept or (kept.st_size, kept.st_mtime_ns) != (seen.st_size, seen.st_mtime_ns):
+            shutil.copystat(path, spare)  # last, because a spare file with an old date reads as stale
             os.replace(spare, old)
     finally:
         spare.unlink(missing_ok=True)
@@ -215,8 +216,9 @@ def read_zip(source: str, path: Path, download: Callable[[], bytes], read: Calla
     if path.parent.name == f"{source}.refresh":  # harvestkit --refresh collects in this folder of the dataset
         path = path.parent.parent / path.name
     old = path.with_name(path.name + ".old")
+    # Before the check, so that a harvest that replaces ``path`` during it is seen.
+    seen = path.stat() if path.exists() else None
     saved = next((p for p in (path, old) if p.exists() and _is_whole_zip(p)), None)
-    seen = saved.stat() if saved else None
 
     def rows_of(file: Path) -> Rows:
         with open(file, "rb") as fh:
