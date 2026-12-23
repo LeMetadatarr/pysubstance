@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.5a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.5a1) (2026-12-23)
+
+[Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.4a1...0.1.5a1)
+
+**Merged pull requests:**
+
+- fix: join Dutch products by the code and the name of the ATC field [\#16](https://github.com/LeMetadatarr/pysubstance/pull/16) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.4a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.4a1) (2026-12-23)
 
 [Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.3a1...0.1.4a1)
