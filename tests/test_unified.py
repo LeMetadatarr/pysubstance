@@ -583,9 +583,12 @@ def test_swiss_product_joins_by_its_atc_code(build):
     ("FENYTOÏNE NATRIUM", "N03AB02 - Phenytoin", {"PHENYTOIN": ["N03AB02"]}, "PHENYTOIN"),
     ("NATRIUMIBANDRONAAT 1-WATER", "M05BA06 - Ibandronic Acid", {"IBANDRONIC ACID": ["M05BA06"]}, "IBANDRONIC ACID"),
     ("BROOMHEXINEHYDROCHLORIDE", "R05CB02 - Bromhexine", {"BROMHEXINE": ["R05CB02"]}, "BROMHEXINE"),
-    # The registry names two substances, or one that does not have the code.
+    # The second code is not that of the substance.
     ("PREDNISOLON", "H02AB06 - Prednisolone#S01BA03 - Cortisone",
-     {"PREDNISOLONE": ["H02AB06"], "CORTISONE": ["S01BA03"]}, None),
+     {"PREDNISOLONE": ["H02AB06"], "CORTISONE": ["S01BA03"]}, "PREDNISOLONE"),
+    # Two rows fit, or the row with the name does not have the code.
+    ("HYDROCORTISONBUTYRAAT", "D07AA02 - Hydrocortisone#D07AB02 - Hydrocortisone Butyrate",
+     {"HYDROCORTISONE": ["D07AA02"], "HYDROCORTISONE BUTYRATE": ["D07AB02"]}, None),
     ("TEPOTINIBHYDROCHLORIDE 1-WATER", "L01EP02 - Tepotinib", {"TEPOTINIB": ["L01EX21"]}, None),
     # The substance has a row, so the code does not count.
     ("AMISULPRIDE", "N05AL01 - Sulpiride", {"AMISULPRIDE": ["N05AL05"], "SULPIRIDE": ["N05AL01"]}, "AMISULPRIDE"),
