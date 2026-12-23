@@ -196,6 +196,9 @@ def _keep_as_old(path: Path, old: Path, seen: os.stat_result) -> None:
         kept = old.stat() if old.exists() else None
         if not kept or (kept.st_size, kept.st_mtime_ns) != (seen.st_size, seen.st_mtime_ns):
             shutil.copystat(path, spare)  # last, because a spare file with an old date reads as stale
+            # The date of ``seen``: another harvest may have replaced ``path`` by now, and a
+            # third one knows the file of the user in ``old`` by its date.
+            os.utime(spare, ns=(seen.st_atime_ns, seen.st_mtime_ns))
             os.replace(spare, old)
     finally:
         spare.unlink(missing_ok=True)
@@ -241,7 +244,8 @@ def read_zip(source: str, path: Path, download: Callable[[], bytes], read: Calla
                 saved_rows = None
             if saved_rows and is_older(rows, saved_rows):
                 raise ValueError(f"[{source}] the file of the site is older than the saved one")
-        if saved == path and not filecmp.cmp(part, path, shallow=False):
+        # Without ``seen``, ``path`` is the new file of another harvest, and not one of the user.
+        if saved == path and seen and not filecmp.cmp(part, path, shallow=False):
             _keep_as_old(path, old, seen)
         os.replace(part, path)
         return rows
