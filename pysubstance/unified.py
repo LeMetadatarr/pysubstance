@@ -676,7 +676,8 @@ _REASONS = {"absent": "not started", "cut": "stopped", "damaged": "damaged",
             "no_checkpoint": "no checkpoint", "old_checkpoint": "old checkpoint",
             "failed": "failed items", "lost": "lost rows"}
 _FAULT_TEXTS = {"no_checkpoint": "no checkpoint, so the file may hold only a part",
-               "old_checkpoint": "harvestkit 0.1.5a1 or older may have left rows out; "
+               "old_checkpoint": "the checkpoint does not record every row, so rows may be missing "
+                                 "(harvestkit 0.1.5a1 or older, or a killed run); "
                                  "harvest it again with --refresh"}
 
 

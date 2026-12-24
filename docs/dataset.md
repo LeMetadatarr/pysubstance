@@ -156,7 +156,7 @@ The build writes `unified_drugs_manifest.json` beside the dataset, and the same 
 - records a size, and the file has at least that many bytes,
 - records all its rows as added.
 
-A file of the four other sources can have no checkpoint. A checkpoint from harvestkit 0.1.5a1 or older records no added rows, so its harvest is `old_checkpoint`: harvest it again with `--refresh`. `complete` does not tell how old the data is, and it does not say that a value is known.
+A file of the four other sources can have no checkpoint. A checkpoint from harvestkit 0.1.5a1 or older records no added rows. A run that is killed while it writes can also leave a checkpoint with fewer added rows than the file has. Both are `old_checkpoint`: harvest it again with `--refresh`. `complete` does not tell how old the data is, and it does not say that a value is known.
 
 ## Publish
 
@@ -166,7 +166,7 @@ harvestkit can push a file to a Hugging Face dataset. It needs the extra `hf`, a
 python -m harvestkit.publish --name unified_drugs --output data --collection drugs-and-substances --dry-run
 ```
 
-A dry run uploads nothing. `harvestkit.publish` reads `unified_drugs_manifest.json`. It pushes a partial build with a warning that names each source and its reason, and the dataset card says that the data is partial. With `--require-complete` it refuses a partial build before any upload. A folder that pysubstance 0.1.11a1 or older built has no such manifest, so `harvestkit.publish` gives no warning and `--require-complete` does not refuse it. Build it again before you publish it. See the [publish page of harvestkit](https://github.com/LeMetadatarr/harvestkit/blob/dev/docs/publish.md).
+A dry run uploads nothing. `harvestkit.publish` reads `unified_drugs_manifest.json`. It pushes a partial build with a warning that names each source and its reason, and the dataset card says that the data is partial. With `--require-complete` it refuses a partial build before any upload. A folder that pysubstance 0.1.11a1 or older built has no such manifest, so `harvestkit.publish` warns that its state is unknown, the dataset card says so, and `--require-complete` refuses it. Build it again before you publish it. See the [publish page of harvestkit](https://github.com/LeMetadatarr/harvestkit/blob/dev/docs/publish.md).
 
 ---
 [← Prev](sources.md) · [Home](index.md)
