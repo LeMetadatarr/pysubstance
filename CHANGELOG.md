@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.13a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.13a1) (2026-12-25)
+
+[Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.12a2...0.1.13a1)
+
+**Merged pull requests:**
+
+- fix: name a killed run in the old checkpoint warning [\#28](https://github.com/LeMetadatarr/pysubstance/pull/28) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.12a2](https://github.com/LeMetadatarr/pysubstance/tree/0.1.12a2) (2026-12-23)
 
 [Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.12a1...0.1.12a2)
