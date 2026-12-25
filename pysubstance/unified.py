@@ -677,8 +677,8 @@ _REASONS = {"absent": "not started", "cut": "stopped", "damaged": "damaged",
             "failed": "failed items", "lost": "lost rows"}
 _FAULT_TEXTS = {"no_checkpoint": "no checkpoint, so the file may hold only a part",
                "old_checkpoint": "the checkpoint does not record every row, so rows may be missing "
-                                 "(harvestkit 0.1.5a1 or older, or a killed run); "
-                                 "harvest it again with --refresh"}
+                                 "(harvestkit 0.1.5a1 or older, a killed run, or a checkpoint that was moved "
+                                 "away or damaged); harvest it again with --refresh"}
 
 
 def _write(path: Path, text_lines):

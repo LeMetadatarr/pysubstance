@@ -1081,10 +1081,11 @@ def test_a_resumed_harvest_of_an_old_harvestkit_is_not_whole(build, tmp_path, mo
     assert "openfda_labels: " in (err := capsys.readouterr().err) and "--refresh" in err
 
 
-def test_the_log_of_an_old_checkpoint_names_both_causes(build, tmp_path, capsys):
+def test_the_log_of_an_old_checkpoint_names_each_cause(build, tmp_path, capsys):
     harvests = whole(tmp_path, chembl_drugs=[chembl("AAA")])
     (tmp_path / "in" / "who_atc_checkpoint.json").write_text('{"cursor": null, "total": 2}')
     build(**{**harvests, "who_atc": [TWO_ROWS["who_atc"]]})
     assert ("  [WARN] who_atc: the checkpoint does not record every row, so rows may be missing "
-            "(harvestkit 0.1.5a1 or older, or a killed run); harvest it again with --refresh\n"
+            "(harvestkit 0.1.5a1 or older, a killed run, or a checkpoint that was moved away "
+            "or damaged); harvest it again with --refresh\n"
             ) in capsys.readouterr().err
