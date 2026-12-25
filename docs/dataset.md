@@ -156,7 +156,9 @@ The build writes `unified_drugs_manifest.json` beside the dataset, and the same 
 - records a size, and the file has at least that many bytes,
 - records all its rows as added.
 
-A file of the four other sources can have no checkpoint. A checkpoint from harvestkit 0.1.5a1 or older records no added rows. A run that is killed while it writes can also leave a checkpoint with fewer added rows than the file has. So can a run after the checkpoint was moved away or damaged. A harvester with a row ID then adds only the rows that the file does not have. One without a row ID adds every row again when the checkpoint was moved away; when it was damaged, it sets the old file aside and starts again, and that harvest is whole. Each other case here is `old_checkpoint`: harvest it again with `--refresh`. `complete` does not tell how old the data is, and it does not say that a value is known.
+A file of the four other sources can have no checkpoint, and the build then names no fault for it.
+
+In a harvest of this package, three things leave a checkpoint that records fewer added rows than the file has: harvestkit 0.1.5a1 or older, which records no added rows; a run that is killed while it writes; and a run of a harvester with a row ID after its checkpoint was moved away or damaged, because it adds only the rows that the file does not have. The build names such a harvest `old_checkpoint`. Harvest it again with `--refresh`. A harvester without a row ID, whose checkpoint was moved away or damaged, sets the old file aside and collects it whole on a plain run. `complete` does not tell how old the data is, and it does not say that a value is known.
 
 ## Publish
 

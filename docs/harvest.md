@@ -55,6 +55,8 @@ A harvest stops at a failed request, or at an answer that has another layout tha
 
 Do not resume a harvest that harvestkit 0.1.5a1 or older started. Run it with `--refresh`. A resumed `openfda_labels` harvest can skip years of labels, and an old `grls_drugs` harvest can lack a letter whose request failed.
 
+A harvester without a row ID, whose checkpoint is gone, renames its file to `name.jsonl.kept-1`, or the next free number, with a warning, and a plain run collects it whole. This also applies to rows that you put in the file before the first run. If that run stops before its first page, the rows are only in the `.kept-N` file until a run succeeds.
+
 A harvest with failed items, or with a gap that `--accept-gap` accepted, stays partial. A plain run of it says `already complete` and does not repair it. Only `--refresh` does.
 
 When a `--refresh` lacks rows of the old file, the old file stays as `name.jsonl.kept-1`, or the next free number, with a warning. This holds for each harvester. A harvester without a row id (most of them) also counts a changed row as lost, so most of its refreshes keep a full old copy. A drug that DrugBank removed looks the same as a CSV file that was cut short, so `drugbank_open` keeps the old file then too.
