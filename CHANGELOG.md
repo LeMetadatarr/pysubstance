@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.15a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.15a1) (2026-12-25)
+
+[Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.14a1...0.1.15a1)
+
+**Merged pull requests:**
+
+- fix: require the harvestkit that collects a lost checkpoint whole [\#30](https://github.com/LeMetadatarr/pysubstance/pull/30) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.14a1](https://github.com/LeMetadatarr/pysubstance/tree/0.1.14a1) (2026-12-25)
 
 [Full Changelog](https://github.com/LeMetadatarr/pysubstance/compare/0.1.13a1...0.1.14a1)
